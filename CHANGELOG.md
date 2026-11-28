@@ -6,11 +6,17 @@ Date: 2026-11-28
 
 > _"No more opening three terminals just to grab a 1080p clip, convert a WebM OP to H.264, trim a video frame, or make a quick GIF."_
 
-### Anime Themes Downloader (`animethemes.moe` + AniList)
-- Added an opt-in **Anime Themes Downloader** tab (off by default under **Settings → Enable Anime Themes Downloader** so nothing touches the network unless you want it).
+### Anime Song Database & Uploader Workflow (`animethemes.moe` + AniList)
+- Promoted **Anime Song Database** to a default sidebar workflow (still toggleable in **Settings**).
 - Search by **anime title** (Romaji + English), **song name**, or **artist** in one go, with a lightweight debounced autocomplete dropdown so you don't have to guess exact spellings.
-- Added lazy-loaded anime cover art via AniList (`IntersectionObserver` + in-memory cache), responsive horizontal strip cards on smaller windows, and an inline `<video>` preview modal (with automatic local `$TEMP` fallback if direct streaming is blocked).
-- Automatically converts `.webm` themes to **H.264 MP4** (Resolume-safe) or **H.265 MP4** (or keeps **Original WebM**), naming files cleanly as `<Show Title> - <Theme> (<Res>p NC).mp4` with **Title**, **Contributing Artist**, **Album**, and **Year** metadata baked right in.
+- Enriched anime cards with AniList metadata (**Studio**, **Premiered Season**, **Genres**, **Score**, and **Synopsis**), lazy-loaded cover art (`IntersectionObserver` + in-memory cache), responsive horizontal strip cards on smaller windows, and an inline `<video>` preview modal (with automatic local `$TEMP` fallback if direct streaming is blocked).
+- Added **Analyze BPM/Key** to detect tempo and Camelot Wheel key (e.g. `123 BPM • 8B`) directly from theme audio, with an automatic bundled-FFmpeg WAV fallback when streams use Opus in `.ogg`/`.webm`.
+- Added **Copy Info** to copy a pre-formatted `【SONG INFO】` + `【SOURCE INFO】` description straight to the clipboard for lyrics/music uploaders.
+- Replaced the format dropdown with direct **MP3** (direct `a.animethemes.moe` audio stream → ID3-tagged MP3) and **MP4** (Resolume-safe H.264) download buttons on each theme row, batch selection toolbar, and preview modal, naming outputs cleanly as `<Show Title> - <Theme> (<Res>p NC).<ext>`.
+
+### BPM Tuner & Native Audio Engine (`symphonia`)
+- Upgraded native Rust BPM detection to a multi-band spectral flux + comb-filterbank/autocorrelation pipeline with energy gating to skip slow/quiet anime intros and harmonic octave disambiguation.
+- Added Krumhansl-Schmuckler chromagram musical key & Camelot Wheel detection shared across **BPM Tuner** and **Anime Song Database**.
 
 ### Visual Video Trimmer, Waveform Studio & GIF Maker
 - **Visual Video Trimmer:** Enabled Tauri `assetProtocol` streaming so video files open in a `<video>` preview synced directly to `WaveSurfer`, with an optional **Frame-accurate cut** toggle alongside instant lossless `-c copy` trimming.

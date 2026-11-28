@@ -131,7 +131,7 @@ function App() {
               )}
 
               {settings.enableAnimeThemes && (
-                <Tooltip text="Anime Themes Downloader" position="right">
+                <Tooltip text="Anime Song Database" position="right">
                   <button
                     onClick={() => setActiveTab('animethemes')}
                     className={`w-12 h-12 rounded-2xl border-3 flex items-center justify-center transition-all duration-150 ${
@@ -139,7 +139,7 @@ function App() {
                         ? 'bg-oshipink text-buttontext border-gameborder shadow-game-thin scale-105'
                         : 'bg-panel text-ink border-transparent hover:border-subtleborder hover:text-ink'
                     }`}
-                    aria-label="Anime Themes Downloader"
+                    aria-label="Anime Song Database"
                   >
                     <Tv className="w-5 h-5" />
                   </button>
@@ -208,7 +208,7 @@ function App() {
                 <h1 className="text-base lg:text-lg font-black leading-tight font-zen text-ink">
                   {activeTab === 'downloader' && 'Media Downloader'}
                   {activeTab === 'khinsider' && 'Game Music (Khinsider)'}
-                  {activeTab === 'animethemes' && 'Anime Themes Downloader'}
+                  {activeTab === 'animethemes' && 'Anime Song Database'}
                   {activeTab === 'studio' && 'Audio Studio'}
                   {activeTab === 'rename' && 'Batch Renamer'}
                   {activeTab === 'settings' && 'Settings'}

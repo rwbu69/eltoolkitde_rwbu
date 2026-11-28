@@ -118,6 +118,7 @@ pub fn run() {
             commands::animethemes::animethemes_search,
             commands::animethemes::animethemes_suggest,
             commands::animethemes::animethemes_fetch_covers,
+            commands::animethemes::animethemes_analyze_theme,
             commands::animethemes::animethemes_download,
         ])
         .run(tauri::generate_context!())

@@ -38,6 +38,9 @@ const ANIME_FIELDS_FRAGMENT: &str = r#"
           nc
           subbed
           link
+          audio {
+            link
+          }
         }
       }
     }
@@ -65,6 +68,7 @@ pub struct AnimeThemeVideo {
     pub nc: bool,
     pub subbed: bool,
     pub link: String,
+    pub audio_link: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -84,6 +88,19 @@ pub struct AnimeThemeItem {
     pub entries: Vec<AnimeThemeEntry>,
 }
 
+#[derive(Debug, Serialize, Clone, Default)]
+pub struct AnimeShowMeta {
+    pub cover_url: Option<String>,
+    pub season: Option<String>,
+    pub season_year: Option<u32>,
+    pub format: Option<String>,
+    pub episodes: Option<u32>,
+    pub average_score: Option<u32>,
+    pub genres: Vec<String>,
+    pub studio: Option<String>,
+    pub synopsis: Option<String>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct AnimeThemeAnime {
     pub slug: String,
@@ -91,6 +108,7 @@ pub struct AnimeThemeAnime {
     pub english_title: Option<String>,
     pub year: Option<u32>,
     pub cover_url: Option<String>,
+    pub meta: Option<AnimeShowMeta>,
     pub themes: Vec<AnimeThemeItem>,
 }
 
@@ -249,12 +267,18 @@ struct RawVideoConnection {
 }
 
 #[derive(Debug, Deserialize)]
+struct RawAudio {
+    link: String,
+}
+
+#[derive(Debug, Deserialize)]
 struct RawVideo {
     basename: String,
     resolution: Option<u32>,
     nc: Option<bool>,
     subbed: Option<bool>,
     link: String,
+    audio: Option<RawAudio>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -263,9 +287,29 @@ struct AniListCoverImage {
 }
 
 #[derive(Debug, Deserialize)]
+struct AniListStudioNode {
+    name: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct AniListStudioConn {
+    nodes: Vec<AniListStudioNode>,
+}
+
+#[derive(Debug, Deserialize)]
 struct AniListMedia {
     #[serde(rename = "coverImage")]
     cover_image: Option<AniListCoverImage>,
+    season: Option<String>,
+    #[serde(rename = "seasonYear")]
+    season_year: Option<u32>,
+    format: Option<String>,
+    episodes: Option<u32>,
+    #[serde(rename = "averageScore")]
+    average_score: Option<u32>,
+    genres: Option<Vec<String>>,
+    studios: Option<AniListStudioConn>,
+    description: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -279,19 +323,40 @@ pub struct CoverLookupItem {
     pub title: String,
 }
 
+fn strip_html_tags(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut in_tag = false;
+    for ch in raw.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    out.replace("&quot;", "\"")
+        .replace("&#039;", "'")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 #[tauri::command]
 pub async fn animethemes_fetch_covers(
     state: tauri::State<'_, AppState>,
     items: Vec<CoverLookupItem>,
-) -> Result<std::collections::HashMap<String, String>, String> {
+) -> Result<std::collections::HashMap<String, AnimeShowMeta>, String> {
     ensure_animethemes_enabled(&state)?;
     let mut resolved = std::collections::HashMap::new();
     let mut uncached = Vec::new();
 
     if let Ok(cache) = state.animethemes_cover_cache.lock() {
         for item in items {
-            if let Some(url) = cache.get(&item.slug) {
-                resolved.insert(item.slug, url.clone());
+            if let Some(meta) = cache.get(&item.slug) {
+                resolved.insert(item.slug, meta.clone());
             } else if uncached.len() < 8 {
                 uncached.push(item);
             }
@@ -306,11 +371,11 @@ pub async fn animethemes_fetch_covers(
     for (i, item) in uncached.iter().enumerate() {
         let escaped = item.title.replace('\\', "\\\\").replace('"', "\\\"");
         fields.push_str(&format!(
-            "m{i}: Page(perPage: 1) {{ media(search: \"{escaped}\", type: ANIME) {{ coverImage {{ large }} }} }}\n"
+            "m{i}: Page(perPage: 1) {{ media(search: \"{escaped}\", type: ANIME) {{ coverImage {{ large }} season seasonYear format episodes averageScore genres studios(isMain: true) {{ nodes {{ name }} }} description(asHtml: false) }} }}\n"
         ));
     }
 
-    let client = build_client(5)?;
+    let client = build_client(6)?;
     let payload = serde_json::json!({ "query": format!("query {{\n{fields}}}") });
     let Ok(res) = client
         .post(ANILIST_GRAPHQL_URL)
@@ -344,20 +409,150 @@ pub async fn animethemes_fetch_covers(
         }
         for (i, item) in uncached.into_iter().enumerate() {
             if let Some(Some(page)) = data.get(&format!("m{i}")) {
-                if let Some(url) = page
-                    .media
-                    .first()
-                    .and_then(|m| m.cover_image.as_ref())
-                    .and_then(|c| c.large.clone())
-                {
-                    cache.insert(item.slug.clone(), url.clone());
-                    resolved.insert(item.slug, url);
+                if let Some(m) = page.media.first() {
+                    let meta = AnimeShowMeta {
+                        cover_url: m.cover_image.as_ref().and_then(|c| c.large.clone()),
+                        season: m.season.clone(),
+                        season_year: m.season_year,
+                        format: m.format.clone(),
+                        episodes: m.episodes,
+                        average_score: m.average_score,
+                        genres: m.genres.clone().unwrap_or_default(),
+                        studio: m
+                            .studios
+                            .as_ref()
+                            .and_then(|s| s.nodes.first())
+                            .map(|n| n.name.clone()),
+                        synopsis: m
+                            .description
+                            .as_deref()
+                            .map(strip_html_tags)
+                            .filter(|s| !s.is_empty()),
+                    };
+                    cache.insert(item.slug.clone(), meta.clone());
+                    resolved.insert(item.slug, meta);
                 }
             }
         }
     }
 
     Ok(resolved)
+}
+
+#[tauri::command]
+pub async fn animethemes_analyze_theme(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    audio_url: String,
+) -> Result<crate::commands::audio::AudioAnalysisDto, String> {
+    ensure_animethemes_enabled(&state)?;
+
+    if !audio_url.starts_with("https://a.animethemes.moe/")
+        && !audio_url.starts_with("https://v.animethemes.moe/")
+    {
+        return Err("Invalid AnimeThemes audio URL.".to_string());
+    }
+
+    if let Ok(cache) = state.animethemes_analysis_cache.lock() {
+        if let Some(cached) = cache.get(&audio_url) {
+            return Ok(cached.clone());
+        }
+    }
+
+    let client = build_client(60)?;
+    let res = client
+        .get(&audio_url)
+        .header("Referer", ANIMETHEMES_REFERER)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to fetch theme audio: {e}"))?;
+
+    if res.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        return Err(rate_limit_error(&res));
+    }
+    if !res.status().is_success() {
+        return Err(format!("Audio CDN returned HTTP {}", res.status()));
+    }
+
+    let bytes = res
+        .bytes()
+        .await
+        .map_err(|e| format!("Failed to read audio stream: {e}"))?;
+
+    let ext = if audio_url.ends_with(".ogg") { "ogg" } else { "webm" };
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let temp_path = std::env::temp_dir().join(format!("eltoolkit_at_analyze_{stamp}.{ext}"));
+    fs::write(&temp_path, &bytes).map_err(|e| format!("Failed to write temp audio: {e}"))?;
+
+    let ffmpeg_dir = crate::commands::system::setup_ffmpeg_location(app).ok();
+    let path_str = temp_path.to_string_lossy().to_string();
+    let wav_path = std::env::temp_dir().join(format!("eltoolkit_at_analyze_{stamp}.wav"));
+    let wav_str = wav_path.to_string_lossy().to_string();
+
+    let analysis = tokio::task::spawn_blocking(move || {
+        let direct = crate::commands::audio::analyze_audio_file_sync(&path_str, 65.0, 210.0);
+        if direct.is_ok() {
+            let _ = fs::remove_file(&path_str);
+            return direct;
+        }
+
+        // Fallback via bundled FFmpeg for Opus (.ogg / .webm) streams not supported by Symphonia 0.5
+        if let Some(dir) = ffmpeg_dir {
+            let bin_name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
+            let ffmpeg_bin = std::path::PathBuf::from(dir).join(bin_name);
+            if ffmpeg_bin.exists() {
+                let mut cmd = std::process::Command::new(&ffmpeg_bin);
+                cmd.args([
+                    "-hide_banner",
+                    "-y",
+                    "-i",
+                    &path_str,
+                    "-t",
+                    "90",
+                    "-vn",
+                    "-ac",
+                    "1",
+                    "-ar",
+                    "22050",
+                    "-f",
+                    "wav",
+                    &wav_str,
+                ]);
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    cmd.creation_flags(0x08000000);
+                }
+                if let Ok(output) = cmd.output() {
+                    if output.status.success() && wav_path.exists() {
+                        let wav_res =
+                            crate::commands::audio::analyze_audio_file_sync(&wav_str, 65.0, 210.0);
+                        let _ = fs::remove_file(&path_str);
+                        let _ = fs::remove_file(&wav_str);
+                        return wav_res;
+                    }
+                }
+            }
+        }
+
+        let _ = fs::remove_file(&path_str);
+        let _ = fs::remove_file(&wav_str);
+        direct
+    })
+    .await
+    .map_err(|e| format!("Analysis task error: {e}"))??;
+
+    if let Ok(mut cache) = state.animethemes_analysis_cache.lock() {
+        if cache.len() > 250 {
+            cache.clear();
+        }
+        cache.insert(audio_url, analysis.clone());
+    }
+
+    Ok(analysis)
 }
 
 fn build_client(timeout_secs: u64) -> Result<reqwest::Client, String> {
@@ -454,6 +649,7 @@ fn map_raw_anime(anime: RawAnime) -> AnimeThemeAnime {
                             nc: v.nc.unwrap_or(false),
                             subbed: v.subbed.unwrap_or(false),
                             link: v.link,
+                            audio_link: v.audio.map(|a| a.link),
                         })
                         .collect();
                     if videos.is_empty() {
@@ -527,6 +723,7 @@ fn map_raw_anime(anime: RawAnime) -> AnimeThemeAnime {
         english_title: anime.title.english,
         year: anime.year,
         cover_url,
+        meta: None,
         themes,
     }
 }
@@ -655,7 +852,8 @@ pub async fn animethemes_search(
     if let Ok(cache) = state.animethemes_cover_cache.lock() {
         for anime in &mut results {
             if let Some(cached) = cache.get(&anime.slug) {
-                anime.cover_url = Some(cached.clone());
+                anime.cover_url = cached.cover_url.clone();
+                anime.meta = Some(cached.clone());
             } else {
                 anime.cover_url = None;
             }
@@ -674,8 +872,10 @@ pub async fn animethemes_download(
 ) -> Result<String, String> {
     ensure_animethemes_enabled(&state)?;
 
-    if !url.starts_with("https://v.animethemes.moe/") {
-        return Err("Invalid AnimeThemes video URL.".to_string());
+    if !url.starts_with("https://v.animethemes.moe/")
+        && !url.starts_with("https://a.animethemes.moe/")
+    {
+        return Err("Invalid AnimeThemes media URL.".to_string());
     }
 
     let dest = std::path::PathBuf::from(&dest_path);

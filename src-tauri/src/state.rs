@@ -15,7 +15,8 @@ pub struct AppState {
     pub khinsider_enabled: Mutex<bool>,
     pub khinsider_download_slots: Arc<tokio::sync::Semaphore>,
     pub animethemes_enabled: Mutex<bool>,
-    pub animethemes_cover_cache: Mutex<HashMap<String, String>>,
+    pub animethemes_cover_cache: Mutex<HashMap<String, crate::commands::animethemes::AnimeShowMeta>>,
+    pub animethemes_analysis_cache: Mutex<HashMap<String, crate::commands::audio::AudioAnalysisDto>>,
 }
 
 impl Default for AppState {
@@ -29,6 +30,7 @@ impl Default for AppState {
             khinsider_download_slots: Arc::new(tokio::sync::Semaphore::new(2)),
             animethemes_enabled: Mutex::new(false),
             animethemes_cover_cache: Mutex::new(HashMap::new()),
+            animethemes_analysis_cache: Mutex::new(HashMap::new()),
         }
     }
 }

@@ -68,7 +68,7 @@ This document maps every menu, sub-feature, shared service, global store, Rust T
 | :--- | :--- | :--- | :--- |
 | **BPM Tuner UI** | [src/components/BpmModifierView.tsx](src/components/BpmModifierView.tsx) | `BpmModifierView`, `handleDetect`, `handleManualBpmEdit`, `handleExecute` | Manages multi-file selection, genre BPM range presets, batch BPM detection, manual BPM override, target BPM validation (`20..300`), WAV/MP3 output selection, and cooperative batch cancellation. |
 | **BPM Service** | [src/services/bpm.ts](src/services/bpm.ts) | `buildAtempoFilter`, `BpmService.detectBPM`, `BpmService.batchDetectBPM`, `BpmService.changeTempo`, `BpmService.batchChangeTempo` | Invokes Rust `detect_audio_bpm`; chains FFmpeg `atempo` filters within `[0.5, 2.0]` for arbitrary tempo ratios; outputs `<targetBPM>BPM_<name>.(wav|mp3)` via `.part` atomic rename. |
-| **Rust BPM Detector** | [src-tauri/src/commands/audio.rs](src-tauri/src/commands/audio.rs) | `open_symphonia_decoder`, `detect_audio_bpm`, `calculate_tempo_autocorr` | Decodes up to 45s of mono audio via Symphonia, computes RMS energy envelope and onset strength, runs autocorrelation with a 120 BPM log-normal prior, and returns BPM, confidence (`high`/`medium`/`low`), and half/double octave candidates. |
+| **Rust BPM & Key Detector** | [src-tauri/src/commands/audio.rs](src-tauri/src/commands/audio.rs) | `open_symphonia_decoder`, `detect_audio_bpm`, `analyze_audio_file_sync`, `calculate_tempo_autocorr`, `detect_key_chroma` | Decodes mono audio via Symphonia, computes multi-band spectral flux onsets with intro energy gating, runs autocorrelation/comb-filterbank tempo scoring + Krumhansl-Schmuckler chromagram key/Camelot detection, and returns BPM, Camelot key, confidence, and octave candidates. |
 
 ---
 
@@ -90,13 +90,13 @@ This document maps every menu, sub-feature, shared service, global store, Rust T
 
 ---
 
-## 6b. Menu: Anime Themes Downloader (`animethemes`)
+## 6b. Menu: Anime Song Database (`animethemes`)
 
 | Layer | File | Responsible Functions / Symbols | Logic Responsibility |
 | :--- | :--- | :--- | :--- |
-| **AnimeThemes UI** | [src/components/AnimeThemesView.tsx](src/components/AnimeThemesView.tsx) | `AnimeThemesView`, `CoverImage` | Debounced search/autocomplete across anime, song, and artist names; responsive horizontal strip cards (`< lg`) & poster grid (`lg:`); `IntersectionObserver` lazy cover loading; inline `<video>` preview modal with `$TEMP` fallback; batch/single download. |
-| **AnimeThemes Service** | [src/services/animethemes.ts](src/services/animethemes.ts) | `AnimeThemesService`, `buildAnimeThemeFilename` | Calls `animethemes_search`, `animethemes_suggest`, `animethemes_fetch_covers`, `animethemes_download`; formats `<Show> - <Theme> (<Res>p NC).<ext>`; transcodes WebM → H.264/H.265 MP4 with `-metadata` (`title`, `artist`, `album`, `date`). |
-| **Rust AnimeThemes** | [src-tauri/src/commands/animethemes.rs](src-tauri/src/commands/animethemes.rs) | `set_animethemes_enabled`, `animethemes_search`, `animethemes_suggest`, `animethemes_fetch_covers`, `animethemes_download` | Enforces opt-in `AtomicBool`/Mutex guard; queries `rs.animethemes.moe/graphql`; batches AniList `Page.media` covers (`s4.anilist.co`); streams `.webm` from `v.animethemes.moe` with `Referer`; maps `429` `Retry-After` to `RATE_LIMIT:<seconds>`. |
+| **Anime Song Database UI** | [src/components/AnimeThemesView.tsx](src/components/AnimeThemesView.tsx) | `AnimeThemesView`, `CoverImage`, `downloadItems` | Debounced search/autocomplete across anime, song, and artist names; AniList metadata badges (`Studio`, `Premiered`, `Genres`, `Synopsis`); `Analyze BPM/Key`; `Copy Info` formatter; inline `<video>` preview modal with `$TEMP` fallback; direct `MP3` and `MP4` single/batch downloads. |
+| **AnimeThemes Service** | [src/services/animethemes.ts](src/services/animethemes.ts) | `AnimeThemesService`, `buildAnimeThemeFilename`, `formatSongPostDescription` | Calls `animethemes_search`, `animethemes_suggest`, `animethemes_fetch_covers`, `animethemes_analyze_audio`, `animethemes_download`; formats `<Show> - <Theme> (<Res>p NC).<ext>` and `【SONG INFO】`/`【SOURCE INFO】` clipboard text; downloads tagged MP3 (`audio_link`) or H.264 MP4. |
+| **Rust AnimeThemes** | [src-tauri/src/commands/animethemes.rs](src-tauri/src/commands/animethemes.rs) | `set_animethemes_enabled`, `animethemes_search`, `animethemes_suggest`, `animethemes_fetch_covers`, `animethemes_analyze_audio`, `animethemes_download` | Enforces enabled guard; queries `rs.animethemes.moe/graphql`; batches AniList `Page.media` metadata & covers (`s4.anilist.co`); analyzes audio via Symphonia with FFmpeg WAV fallback for Opus streams; downloads `.ogg`/`.webm` with `Referer` to MP3/MP4; maps `429` `Retry-After` to `RATE_LIMIT:<seconds>`. |
 | **Rate-Limit & Errors** | [src/utils/rateLimit.ts](src/utils/rateLimit.ts), [src/hooks/useRateLimitCooldown.ts](src/hooks/useRateLimitCooldown.ts), [src/components/ui/RateLimitNotice.tsx](src/components/ui/RateLimitNotice.tsx), [src/config/uiText.ts](src/config/uiText.ts) | `parseRateLimitError`, `useRateLimitCooldown`, `RateLimitNotice`, `formatFriendlyError` | Shared cooldown countdown UX across `AnimeThemesView` and `KhinsiderView`; logs raw technical errors to console (`>_`) while showing plain-English UI messages. |
 
 ---

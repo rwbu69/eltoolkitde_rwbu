@@ -121,9 +121,9 @@ Need a full walkthrough of where every button lives and how to use each tool? Re
 | :--- | :--- | :--- |
 | **Media Downloader** | Download MP4, MP3, and video-only streams with Active Queue thumbnails, embedded cover art, and Resolume-friendly H.264/H.265 handling | `yt-dlp` + `QuickJS` + `FFmpeg` |
 | **Game Music Browser** | Search, explore, and batch download game soundtracks with album art _(opt-in via Settings)_ | `Reqwest` + `Scraper` (Khinsider) |
-| **Anime Themes Downloader** | Search anime by show, song, or artist; preview OP/ED/Insert themes; convert WebM to H.264/H.265 MP4 with song & artist metadata _(opt-in via Settings)_ | `Reqwest` (`AnimeThemes` + `AniList`) + `FFmpeg` |
+| **Anime Song Database** | Search anime by show, song, or artist; inspect Studio/Genres/Premiered/Synopsis; detect BPM & Camelot Key; copy formatted post info; download direct MP3 or H.264 MP4 | `Reqwest` (`AnimeThemes` + `AniList`) + `Symphonia` + `FFmpeg` |
 | **Audio & Video Studio** | Interactive waveform trimmer with synced `<video>` preview, frame-accurate cut option, Video → GIF (`palettegen`/`paletteuse`), MP3 extraction, and horizontal mirror | `wavesurfer.js` + `Symphonia` + `FFmpeg` |
-| **BPM Tuner** | Native Rust tempo detection, confidence scoring, manual BPM correction, and pitch-preserving tempo changes | `Symphonia` + `FFmpeg` |
+| **BPM Tuner** | DJ-grade multi-band spectral flux BPM & Camelot Key detection (with slow-intro gating), manual BPM correction, and pitch-preserving tempo changes | `Symphonia` + `FFmpeg` |
 | **Metadata Editor** | Pre-fill and edit Title, Artist, Album, and Year across 7 audio formats with one-click restore backups | `Lofty` Rust Engine |
 | **Batch File Renamer** | Find & replace, prefix/suffix, and sequential numbering with collision checks and one-click undo | Native Rust `safe_rename` |
 | **Workstation HUD** | Catppuccin Mocha & Latte themes, system tray minimization, live System Logs drawer (`>_`) with Debug Mode, rate-limit cooldown banners, single-instance lock | `Tauri v2` + `Zustand` + `Tailwind CSS` |
@@ -131,12 +131,14 @@ Need a full walkthrough of where every button lives and how to use each tool? Re
 <details>
 <summary>Feature Gallery & Screenshots</summary>
 
-#### Anime Themes Downloader (Search by Title, Song, or Artist)
+#### Anime Song Database (Search, Metadata, BPM/Key & Direct MP3/MP4)
 
 <div align="center">
-  <img src="images/anime-theme-anime-title-search.png" width="32%" alt="Search Anime by Title" />
+  <img src="images/anime-theme-title-search.png" width="32%" alt="Search Anime by Title" />
   <img src="images/anime-theme-song-title-search.png" width="32%" alt="Search Anime by Song Title" />
   <img src="images/anime-theme-artist-search.png" width="32%" alt="Search Anime by Artist" />
+  <br /><br />
+  <img src="images/anime-theme-details.png" width="76%" alt="Anime Song Database Details with BPM/Key, Copy Info, and MP3/MP4 Downloads" />
 </div>
 
 #### Audio & Video Trimmer, GIF Maker & Mirror
@@ -179,18 +181,19 @@ Need a full walkthrough of where every button lives and how to use each tool? Re
 - **Disabled by Default**: Hidden until enabled in **Settings → Enable Other Menus**—zero network requests when turned off.
 - **Batch or Single Track**: Browse categories, search albums, select individual tracks or download entire albums in MP3/FLAC into numbered album subfolders (`01 - Track.mp3`) with polite rate limiting and `vgmtreasurechest.com` origin checks.
 
-### Anime Themes Downloader
+### Anime Song Database
 
-- **Disabled by Default**: Hidden until enabled in **Settings → Enable Other Menus**—zero network requests when turned off.
-- **Search by Anime, Song, or Artist**: Queries `rs.animethemes.moe/graphql` with a lightweight debounced autocomplete dropdown, dual Romaji + English titles, and lazy-loaded AniList cover art.
-- **Preview & H.264/H.265 Conversion**: Preview themes inline, then download and convert `.webm` to **H.264 MP4** (Resolume-safe) or **H.265 MP4** with `<Show Title> - <OP/ED/IN> (<Res>p NC).mp4` naming and embedded `title`, `artist`, `album`, and `date` metadata.
+- **Enabled by Default in Sidebar**: Search `rs.animethemes.moe/graphql` by anime title (Romaji + English), song name, or artist with debounced autocomplete, and enrich results with AniList cover art, **Studio**, **Premiered Season**, **Genres**, **Score**, and **Synopsis**.
+- **BPM & Camelot Key Analysis**: Click **Analyze BPM/Key** on any theme to run native Rust multi-band spectral flux tempo + Krumhansl-Schmuckler chromagram key detection (with slow-intro energy gating and automatic bundled-FFmpeg WAV fallback for Opus `.ogg`/`.webm` streams).
+- **One-Click `Copy Info` Uploader Template**: Copies a ready-to-paste `【SONG INFO】` + `【SOURCE INFO】` block (title, artist, BPM, Camelot key, anime, genre, studio, premiered, synopsis) straight to your clipboard.
+- **Direct `MP3` & `MP4` Downloads**: Download ID3-tagged **MP3** directly from `a.animethemes.moe` audio streams or convert `.webm` to Resolume-safe **H.264 MP4** (`<Show Title> - <OP/ED/IN> (<Res>p NC).<ext>`) with embedded metadata—available per row, in batch selection, and in the inline preview modal.
 
 ### Audio & Video Studio, GIF Maker, BPM Tuner, Metadata & Batch Renamer
 
 - **Waveform & Visual Video Trimmer**: Native Rust `symphonia` peak extraction (`< 4 MB` RAM) paired with `wavesurfer.js` draggable regions, synced `<video>` preview via Tauri `assetProtocol`, `Play Selection`, `Loop`, zoom, `±100ms`/`±1s` nudges, lossless `-c copy` trimming, and optional **Frame-accurate cut** re-encoding.
 - **Video → GIF Maker**: Single-pass `fps` + `scale` + `palettegen=stats_mode=diff` + `paletteuse` with optional start/end clip range.
 - **Metadata Editor**: Supports `.mp3`, `.flac`, `.m4a`, `.ogg`, `.wav`, `.opus`, and `.aac`, pre-fills existing tags in single-file mode, and creates `.metadata-backup.<ext>` backups so **Restore original** always works.
-- **BPM Tuner**: Native Rust onset/autocorrelation BPM detection (`70–150`, `90–180`, `120–200`, or `Any`), manual BPM override, and `20–300` BPM FFmpeg `atempo` export to WAV or MP3.
+- **BPM Tuner**: Native Rust multi-band spectral flux BPM & Camelot Key detection (`70–150`, `90–180`, `120–200`, or `Any`) with intro energy gating, manual BPM override, and `20–300` BPM FFmpeg `atempo` export to WAV or MP3.
 - **Batch Renamer**: Live diff preview with `Collision`, `Exists`, and `Invalid` guards, case-only Windows rename support, and **Undo last rename**.
 
 </details>
@@ -206,7 +209,7 @@ flowchart TD
     UI["React 19 Frontend<br/>(Vite, Zustand, WaveSurfer)"]
     IPC["Tauri v2 IPC Bridge"]
     RUST["Rust Core Backend<br/>(Commands, State, Dispatcher)"]
-    SYM["Symphonia Engine<br/>(Waveform Peaks & BPM Detection)"]
+    SYM["Symphonia Engine<br/>(Waveform Peaks, BPM & Key/Camelot)"]
     LOF["Lofty Engine<br/>(Audio Tag Read / Write)"]
     HTTP["Reqwest HTTP Client<br/>(Khinsider, AnimeThemes, AniList & Updates)"]
     SHELL["Tauri Plugin Shell"]

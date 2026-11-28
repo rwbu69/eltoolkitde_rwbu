@@ -3,20 +3,22 @@ import pLimit from 'p-limit';
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { tempDir } from '@tauri-apps/api/path';
-import { ArrowLeft, Download, Film, LoaderCircle, Play, Search, Tv, X } from 'lucide-react';
+import { ArrowLeft, Copy, Download, Film, LoaderCircle, Play, Search, Tv, X } from 'lucide-react';
 import {
   AnimeThemesService,
   buildAnimeThemeFilename,
+  formatPremieredLabel,
+  formatSongPostDescription,
   type AnimeThemeAnime,
   type AnimeThemeOutputFormat,
   type AnimeThemeSuggestion,
   type AnimeThemeVideo,
+  type AudioAnalysisResult,
 } from '../services/animethemes';
 import { useAppStore } from '../store/useAppStore';
 import { joinPath } from '../utils/path';
 import { dispatchDebug, notifySuccess } from '../utils/toolkitEvents';
 import { Button } from './ui/Button';
-import { CustomSelect } from './ui/CustomSelect';
 import { InlineNotice } from './ui/InlineNotice';
 import { Panel, PanelScrollArea } from './ui/Layout';
 import { PathPicker } from './ui/PathPicker';
@@ -99,13 +101,15 @@ export default function AnimeThemesView() {
   const pendingCoversRef = useRef<Map<string, string>>(new Map());
   const coverFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cardObserverRef = useRef<IntersectionObserver | null>(null);
-  const [outputFormat, setOutputFormat] = useState<AnimeThemeOutputFormat>('h264');
   const [loading, setLoading] = useState(false);
   const [suggestLoading, setSuggestLoading] = useState(false);
   const [error, setError] = useState('');
   const { cooldownSeconds, isRateLimited, handleError: handleRateLimitError } = useRateLimitCooldown();
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [statusMap, setStatusMap] = useState<Record<string, string>>({});
+  const [analysisMap, setAnalysisMap] = useState<Record<string, AudioAnalysisResult>>({});
+  const [analyzingIds, setAnalyzingIds] = useState<Set<string>>(new Set());
+  const [showFullSynopsis, setShowFullSynopsis] = useState(false);
   const urlToIdRef = useRef<Record<string, string>>({});
 
   const [previewItem, setPreviewItem] = useState<FlattenedThemeVideo | null>(null);
@@ -184,16 +188,21 @@ export default function AnimeThemesView() {
         coverFlushTimerRef.current = setTimeout(flushQueue, 120);
       }
       void AnimeThemesService.fetchCovers(batch)
-        .then((covers) => {
-          if (Object.keys(covers).length === 0) return;
+        .then((metaMap) => {
+          if (Object.keys(metaMap).length === 0) return;
           setResults((prev) =>
-            prev.map((anime) =>
-              covers[anime.slug] ? { ...anime, cover_url: covers[anime.slug] } : anime
-            )
+            prev.map((anime) => {
+              const meta = metaMap[anime.slug];
+              return meta
+                ? { ...anime, cover_url: meta.cover_url ?? anime.cover_url, meta }
+                : anime;
+            })
           );
-          setSelectedAnime((prev) =>
-            prev && covers[prev.slug] ? { ...prev, cover_url: covers[prev.slug] } : prev
-          );
+          setSelectedAnime((prev) => {
+            if (!prev) return prev;
+            const meta = metaMap[prev.slug];
+            return meta ? { ...prev, cover_url: meta.cover_url ?? prev.cover_url, meta } : prev;
+          });
         })
         .catch(() => {});
     };
@@ -288,7 +297,52 @@ export default function AnimeThemesView() {
     }
   };
 
-  const downloadItems = async (anime: AnimeThemeAnime, items: FlattenedThemeVideo[]) => {
+  const handleAnalyzeTheme = async (item: FlattenedThemeVideo) => {
+    const audioUrl = item.video.audio_link || item.video.link;
+    if (analyzingIds.has(item.id)) return;
+    setAnalyzingIds((prev) => new Set(prev).add(item.id));
+    try {
+      const analysis = await AnimeThemesService.analyzeTheme(audioUrl);
+      setAnalysisMap((prev) => ({ ...prev, [item.id]: analysis }));
+    } catch (err) {
+      const friendly = handleRateLimitError(err, 'Could not analyze BPM & key.');
+      if (friendly) showToast('Analysis failed.', 'error', friendly);
+    } finally {
+      setAnalyzingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(item.id);
+        return next;
+      });
+    }
+  };
+
+  const handleCopyInfo = async (anime: AnimeThemeAnime, item: FlattenedThemeVideo) => {
+    const analysis = analysisMap[item.id];
+    const text = formatSongPostDescription({
+      songTitle: item.songTitle,
+      artists: item.artists,
+      bpm: analysis?.bpm,
+      camelot: analysis?.camelot,
+      showTitle: anime.title,
+      genres: anime.meta?.genres,
+      studio: anime.meta?.studio,
+      season: anime.meta?.season,
+      year: anime.meta?.season_year ?? anime.year,
+      synopsis: anime.meta?.synopsis,
+    });
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast('Copied song & source info to clipboard.', 'success');
+    } catch (err) {
+      showToast('Could not copy to clipboard.', 'error', String(err));
+    }
+  };
+
+  const downloadItems = async (
+    anime: AnimeThemeAnime,
+    items: FlattenedThemeVideo[],
+    format: AnimeThemeOutputFormat
+  ) => {
     if (!settings.defaultOutputDir) {
       showToast('Select an output folder first.', 'warning');
       return;
@@ -300,25 +354,30 @@ export default function AnimeThemesView() {
       items.map((item) =>
         limit(async () => {
           urlToIdRef.current[item.video.link] = item.id;
+          const analysis = analysisMap[item.id];
           const fileName = buildAnimeThemeFilename({
             showTitle: anime.title,
             themeSlug: item.themeSlug,
             version: item.version,
             resolution: item.video.resolution,
             nc: item.video.nc,
-            format: outputFormat,
+            format,
           });
           try {
             await AnimeThemesService.downloadAndConvert({
               url: item.video.link,
+              audioUrl: item.video.audio_link,
               outputDir: settings.defaultOutputDir,
               fileName,
-              format: outputFormat,
+              format,
+              audioBitrate: settings.defaultAudioBitrate,
               metadata: {
                 songTitle: item.songTitle,
                 artists: item.artists,
                 showTitle: anime.title,
                 year: anime.year,
+                bpm: analysis?.bpm,
+                key: analysis?.key,
               },
               onStatus: (label) => setStatusMap((prev) => ({ ...prev, [item.id]: label })),
             });
@@ -403,32 +462,18 @@ export default function AnimeThemesView() {
               </Button>
             </form>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:flex gap-2.5 shrink-0">
-              <div className="w-full lg:w-52 shrink-0">
-                <CustomSelect
-                  value={outputFormat}
-                  onChange={(val) => setOutputFormat(val as AnimeThemeOutputFormat)}
-                  options={[
-                    { value: 'h264', label: 'H.264 MP4 (Resolume)' },
-                    { value: 'hevc', label: 'H.265 / HEVC MP4' },
-                    { value: 'webm', label: 'Original WebM' },
-                  ]}
-                />
-              </div>
-
-              <div className="w-full lg:w-60 shrink-0">
-                <PathPicker
-                  value={settings.defaultOutputDir}
-                  onChange={(dir) => updateSettings({ defaultOutputDir: dir })}
-                  placeholder="Output folder..."
-                  directory={true}
-                />
-              </div>
+            <div className="w-full lg:w-64 shrink-0">
+              <PathPicker
+                value={settings.defaultOutputDir}
+                onChange={(dir) => updateSettings({ defaultOutputDir: dir })}
+                placeholder="Output folder..."
+                directory={true}
+              />
             </div>
           </div>
         </Panel>
 
-        <RateLimitNotice source="Anime Themes Downloader" seconds={cooldownSeconds} />
+        <RateLimitNotice source="Anime Song Database" seconds={cooldownSeconds} />
         {error && !isRateLimited && <InlineNotice message={error} tone="error" />}
 
         {/* Main Content Panel */}
@@ -437,9 +482,9 @@ export default function AnimeThemesView() {
             {loading && !selectedAnime ? (
               <div className="flex flex-col items-center justify-center py-16 text-center">
                 <LoaderCircle className="w-7 h-7 animate-spin text-oshipink mb-3" />
-                <p className="font-zen font-bold text-sm text-ink">Searching AnimeThemes...</p>
+                <p className="font-zen font-bold text-sm text-ink">Searching Anime Song Database...</p>
                 <p className="font-mono text-xs text-muted mt-1">
-                  Fetching shows, songs, and video variants.
+                  Fetching shows, songs, and metadata.
                 </p>
               </div>
             ) : !selectedAnime ? (
@@ -448,9 +493,9 @@ export default function AnimeThemesView() {
                   <div className="w-12 h-12 rounded-2xl border-2 border-subtleborder bg-appbg flex items-center justify-center mb-3 text-oshipink">
                     <Film className="w-5 h-5" />
                   </div>
-                  <p className="font-zen font-bold text-sm text-ink">Anime Themes Downloader</p>
+                  <p className="font-zen font-bold text-sm text-ink">Anime Song Database</p>
                   <p className="font-mono text-xs text-muted max-w-sm mt-1">
-                    Search any anime to preview OP/ED/Insert themes and download them as H.264, H.265, or WebM.
+                    Search any anime, song, or artist for metadata, BPM &amp; Camelot key, description copy, and H.264/H.265 downloads.
                   </p>
                 </div>
               ) : (
@@ -501,29 +546,20 @@ export default function AnimeThemesView() {
               )
             ) : (
               <div className="flex flex-col gap-3">
-                {/* Detail Header */}
-                <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-subtleborder">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="sm"
-                      icon={ArrowLeft}
-                      onClick={() => setSelectedAnime(null)}
-                    >
-                      Back
-                    </Button>
-                    <div className="min-w-0">
-                      <h2 className="font-zen font-black text-sm text-ink truncate">{selectedAnime.title}</h2>
-                      <p className="font-mono text-[10px] text-muted truncate">
-                        {selectedAnime.english_title && selectedAnime.english_title !== selectedAnime.title
-                          ? `${selectedAnime.english_title} • `
-                          : ''}
-                        {selectedAnime.year ? `${selectedAnime.year} • ` : ''}
-                        {flattened.length} video variant{flattened.length === 1 ? '' : 's'}
-                      </p>
-                    </div>
-                  </div>
+                {/* Detail Toolbar */}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    icon={ArrowLeft}
+                    onClick={() => {
+                      setSelectedAnime(null);
+                      setShowFullSynopsis(false);
+                    }}
+                  >
+                    Back
+                  </Button>
 
                   <div className="flex items-center gap-2">
                     <Button
@@ -542,6 +578,22 @@ export default function AnimeThemesView() {
                     </Button>
                     <Button
                       type="button"
+                      variant="secondary"
+                      size="md"
+                      icon={Download}
+                      disabled={selectedIds.size === 0}
+                      onClick={() =>
+                        void downloadItems(
+                          selectedAnime,
+                          flattened.filter((item) => selectedIds.has(item.id)),
+                          'mp3'
+                        )
+                      }
+                    >
+                      MP3 ({selectedIds.size})
+                    </Button>
+                    <Button
+                      type="button"
                       variant="primary"
                       size="md"
                       icon={Download}
@@ -549,35 +601,101 @@ export default function AnimeThemesView() {
                       onClick={() =>
                         void downloadItems(
                           selectedAnime,
-                          flattened.filter((item) => selectedIds.has(item.id))
+                          flattened.filter((item) => selectedIds.has(item.id)),
+                          'h264'
                         )
                       }
                     >
-                      Download ({selectedIds.size})
+                      MP4 ({selectedIds.size})
                     </Button>
                   </div>
                 </div>
 
-                {/* Theme List */}
+                {/* Show Info Hero Card */}
+                <div className="bg-appbg border border-subtleborder rounded-2xl p-3.5 flex flex-col sm:flex-row gap-3.5 items-start">
+                  <div className="w-20 h-28 sm:w-24 sm:h-34 rounded-xl overflow-hidden border border-subtleborder shrink-0">
+                    <CoverImage
+                      src={selectedAnime.cover_url}
+                      alt={selectedAnime.title}
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+                  <div className="flex-1 min-w-0 space-y-2">
+                    <div>
+                      <h2 className="font-zen font-black text-base text-ink leading-tight">{selectedAnime.title}</h2>
+                      {selectedAnime.english_title && selectedAnime.english_title !== selectedAnime.title && (
+                        <p className="font-mono text-[11px] text-muted mt-0.5">{selectedAnime.english_title}</p>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
+                      <span className="px-2 py-0.5 rounded-md bg-panel border border-subtleborder text-ink font-bold">
+                        {formatPremieredLabel(selectedAnime.meta?.season, selectedAnime.meta?.season_year ?? selectedAnime.year)}
+                      </span>
+                      {selectedAnime.meta?.studio && (
+                        <span className="px-2 py-0.5 rounded-md bg-panel border border-subtleborder text-toska font-bold">
+                          {selectedAnime.meta.studio}
+                        </span>
+                      )}
+                      {selectedAnime.meta?.format && (
+                        <span className="px-2 py-0.5 rounded-md bg-panel border border-subtleborder text-muted">
+                          {selectedAnime.meta.format}
+                          {selectedAnime.meta.episodes ? ` • ${selectedAnime.meta.episodes} eps` : ''}
+                        </span>
+                      )}
+                      {selectedAnime.meta?.average_score && (
+                        <span className="px-2 py-0.5 rounded-md bg-softpink text-oshipink font-bold">
+                          ★ {selectedAnime.meta.average_score}%
+                        </span>
+                      )}
+                      {selectedAnime.meta?.genres.slice(0, 4).map((g) => (
+                        <span key={g} className="px-2 py-0.5 rounded-md bg-panel border border-subtleborder text-muted">
+                          {g}
+                        </span>
+                      ))}
+                    </div>
+
+                    {selectedAnime.meta?.synopsis && (
+                      <div>
+                        <p className={`font-mono text-[11px] text-muted leading-relaxed ${showFullSynopsis ? '' : 'line-clamp-2'}`}>
+                          {selectedAnime.meta.synopsis}
+                        </p>
+                        {selectedAnime.meta.synopsis.length > 140 && (
+                          <button
+                            type="button"
+                            onClick={() => setShowFullSynopsis((v) => !v)}
+                            className="font-mono text-[10px] font-bold text-oshipink hover:underline mt-0.5"
+                          >
+                            {showFullSynopsis ? 'Show less' : 'Read synopsis'}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Theme & Song Cards */}
                 <div className="flex flex-col gap-2">
                   {flattened.map((item) => {
                     const checked = selectedIds.has(item.id);
                     const status = statusMap[item.id];
+                    const analysis = analysisMap[item.id];
+                    const isAnalyzing = analyzingIds.has(item.id);
                     const targetFile = buildAnimeThemeFilename({
                       showTitle: selectedAnime.title,
                       themeSlug: item.themeSlug,
                       version: item.version,
                       resolution: item.video.resolution,
                       nc: item.video.nc,
-                      format: outputFormat,
-                    });
+                      format: 'h264',
+                    }).replace(/\.mp4$/, '');
 
                     return (
                       <div
                         key={item.id}
-                        className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 bg-appbg border border-subtleborder rounded-xl px-3 py-2"
+                        className="flex flex-col gap-2 bg-appbg border border-subtleborder rounded-xl px-3 py-2.5"
                       >
-                        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                        <div className="flex items-start gap-2.5 min-w-0">
                           <input
                             type="checkbox"
                             checked={checked}
@@ -589,7 +707,7 @@ export default function AnimeThemesView() {
                                 return next;
                               });
                             }}
-                            className="accent-oshipink rounded shrink-0"
+                            className="accent-oshipink rounded shrink-0 mt-1"
                           />
                           <div className="min-w-0 flex-1">
                             <div className="flex flex-wrap items-center gap-1.5">
@@ -607,10 +725,15 @@ export default function AnimeThemesView() {
                                   NC
                                 </span>
                               )}
-                              {item.video.subbed && (
-                                <span className="px-1.5 py-0.5 rounded bg-panel border border-subtleborder font-mono text-[10px] text-muted">
-                                  Subbed
-                                </span>
+                              {analysis && (
+                                <>
+                                  <span className="px-1.5 py-0.5 rounded bg-toska/15 text-toska font-mono font-bold text-[10px]">
+                                    {Math.round(analysis.bpm)} BPM
+                                  </span>
+                                  <span className="px-1.5 py-0.5 rounded bg-softpink text-oshipink font-mono font-bold text-[10px]">
+                                    {analysis.camelot} • {analysis.key}
+                                  </span>
+                                </>
                               )}
                               {status && (
                                 <span className="font-mono text-[10px] font-bold text-toska ml-1">
@@ -618,36 +741,65 @@ export default function AnimeThemesView() {
                                 </span>
                               )}
                             </div>
-                            <p className="font-mono text-[11px] text-ink truncate mt-0.5" title={targetFile}>
-                              {item.songTitle ? `${item.songTitle}${item.artists.length > 0 ? ` — ${item.artists.join(', ')}` : ''}` : targetFile}
+                            <p className="font-mono text-xs font-bold text-ink truncate mt-1" title={targetFile}>
+                              {item.songTitle
+                                ? `${item.songTitle}${item.artists.length > 0 ? ` — ${item.artists.join(', ')}` : ''}`
+                                : targetFile}
                             </p>
-                            {item.songTitle && (
-                              <p className="font-mono text-[10px] text-muted truncate" title={targetFile}>
-                                {targetFile}
-                              </p>
-                            )}
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <Button
-                            type="button"
-                            variant="secondary"
-                            size="sm"
-                            icon={Play}
-                            onClick={() => openPreview(item)}
-                          >
-                            Preview
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="primary"
-                            size="sm"
-                            icon={Download}
-                            onClick={() => void downloadItems(selectedAnime, [item])}
-                          >
-                            Download
-                          </Button>
+                        <div className="flex flex-wrap items-center justify-between gap-2 pl-6 pt-1 border-t border-subtleborder/50">
+                          <span className="font-mono text-[10px] text-muted truncate max-w-full sm:max-w-[45%]" title={targetFile}>
+                            {targetFile}
+                          </span>
+                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              size="sm"
+                              isLoading={isAnalyzing}
+                              onClick={() => void handleAnalyzeTheme(item)}
+                            >
+                              {analysis ? 'Re-analyze' : 'Analyze BPM/Key'}
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              size="sm"
+                              icon={Copy}
+                              onClick={() => void handleCopyInfo(selectedAnime, item)}
+                            >
+                              Copy Info
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              size="sm"
+                              icon={Play}
+                              onClick={() => openPreview(item)}
+                            >
+                              Preview
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              size="sm"
+                              icon={Download}
+                              onClick={() => void downloadItems(selectedAnime, [item], 'mp3')}
+                            >
+                              MP3
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="primary"
+                              size="sm"
+                              icon={Download}
+                              onClick={() => void downloadItems(selectedAnime, [item], 'h264')}
+                            >
+                              MP4
+                            </Button>
+                          </div>
                         </div>
                       </div>
                     );
@@ -696,7 +848,7 @@ export default function AnimeThemesView() {
                 className="w-full max-h-[380px]"
               />
             </div>
-            <div className="flex items-center justify-between px-4 py-2.5 bg-appbg border-t border-subtleborder">
+            <div className="flex items-center justify-between px-4 py-2.5 bg-appbg border-t border-subtleborder gap-2">
               <span className="font-mono text-[11px] text-muted truncate pr-3">
                 {buildAnimeThemeFilename({
                   showTitle: selectedAnime.title,
@@ -704,22 +856,37 @@ export default function AnimeThemesView() {
                   version: previewItem.version,
                   resolution: previewItem.video.resolution,
                   nc: previewItem.video.nc,
-                  format: outputFormat,
-                })}
+                  format: 'h264',
+                }).replace(/\.mp4$/, '')}
               </span>
-              <Button
-                type="button"
-                variant="primary"
-                size="sm"
-                icon={Download}
-                onClick={() => {
-                  const current = previewItem;
-                  setPreviewItem(null);
-                  void downloadItems(selectedAnime, [current]);
-                }}
-              >
-                Download
-              </Button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  icon={Download}
+                  onClick={() => {
+                    const current = previewItem;
+                    setPreviewItem(null);
+                    void downloadItems(selectedAnime, [current], 'mp3');
+                  }}
+                >
+                  MP3
+                </Button>
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  icon={Download}
+                  onClick={() => {
+                    const current = previewItem;
+                    setPreviewItem(null);
+                    void downloadItems(selectedAnime, [current], 'h264');
+                  }}
+                >
+                  MP4
+                </Button>
+              </div>
             </div>
           </div>
         </div>

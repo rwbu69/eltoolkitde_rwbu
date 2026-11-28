@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { buildAnimeThemeFilename, sanitizeAnimeFilenamePart } from './animethemes';
+import {
+  buildAnimeThemeFilename,
+  formatSongPostDescription,
+  sanitizeAnimeFilenamePart,
+} from './animethemes';
 
 describe('animethemes filename helpers', () => {
   it('sanitizes invalid filesystem characters cleanly', () => {
@@ -27,5 +31,25 @@ describe('animethemes filename helpers', () => {
         format: 'webm',
       })
     ).toBe("Frieren Beyond Journey's End - ED2 v2 (720p).webm");
+  });
+
+  it('formats the song and source description block cleanly', () => {
+    const text = formatSongPostDescription({
+      songTitle: 'More One Night',
+      artists: ['Chito', 'Yuuri'],
+      bpm: 123.4,
+      camelot: '8B',
+      showTitle: 'Shoujo Shuumatsu Ryokou',
+      genres: ['Comedy', 'Adventure'],
+      studio: 'White Fox',
+      season: 'FALL',
+      year: 2017,
+      synopsis: 'Two girls explore the wastelands.',
+    });
+    expect(text).toContain('【SONG INFO】');
+    expect(text).toContain('～bpm\n123');
+    expect(text).toContain('～camelot\n8B');
+    expect(text).toContain('～premiered\nFall 2017');
+    expect(text).toContain('Two girls explore the wastelands.');
   });
 });

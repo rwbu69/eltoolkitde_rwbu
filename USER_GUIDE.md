@@ -65,15 +65,16 @@ From top to bottom on the left rail (or left to right on the bottom dock):
 
 ---
 
-## 3b. Anime Themes Downloader
+## 3b. Anime Song Database
 
-1. **Enable the tab**: Open **Settings → Game music (Khinsider)** section and check **Enable Anime Themes Downloader**.
+1. **Open the tab**: Select **Anime Song Database** from the left sidebar (enabled by default; can be hidden in **Settings**).
 2. **Search**: Type an anime title (Romaji or English), song name, or artist name—or pick a match from the autocomplete dropdown.
-3. **Preview & Download**:
-   - Click an anime card to view all OP/ED/Insert themes with resolution (`1080p`), creditless (`NC`), and `Subbed` badges.
+3. **Inspect, Analyze & Download**:
+   - Click an anime card to view AniList metadata (**Studio**, **Premiered**, **Genres**, **Score**, **Synopsis**) and all OP/ED/Insert themes with resolution (`1080p`), creditless (`NC`), and `Subbed` badges.
+   - Click **Analyze BPM/Key** on a theme row to detect its tempo and Camelot key (e.g. `123 BPM • 8B`), then click **Copy Info** to copy a pre-formatted `【SONG INFO】` + `【SOURCE INFO】` post template.
    - Click **Preview** to watch the theme inline before downloading.
-   - Choose your output format (**H.264 MP4**, **H.265 / HEVC MP4**, or **Original WebM**) and **Output folder**, then click **Download** (or select multiple themes).
-   - Converted MP4 files are named `<Show Title> - <Theme> (<Res>p NC).mp4` with song **Title**, **Contributing Artist**, **Album**, and **Year** tags embedded.
+   - Choose your **Output folder**, then click **MP3** (audio stream → tagged MP3) or **MP4** (Resolume-safe H.264) on any row, in the preview modal, or across multiple selected themes (`MP3 (N)` / `MP4 (N)`).
+   - Output files are named `<Show Title> - <Theme> (<Res>p NC).<ext>` with song **Title**, **Contributing Artist**, **Album**, and **Year** tags embedded.
 
 ---
 
@@ -97,7 +98,7 @@ Switch between the three tools using the top deck inside **Audio Studio**:
 4. Before modifying any file, a backup (`<Name>.metadata-backup.<ext>`) is created automatically. Click **Restore original** next to any file in the **Metadata Log** to revert it.
 
 ### C. BPM Tuner
-1. **Detect tempo**: Add audio files (or drag-and-drop), optionally pick an **Expected genre range** (`Any`, `70–150`, `90–180`, `120–200`) to avoid half-time/double-time confusion, and click **Detect BPM**.
+1. **Detect tempo & key**: Add audio files (or drag-and-drop), optionally pick an **Expected genre range** (`Any`, `70–150`, `90–180`, `120–200`) to avoid half-time/double-time confusion, and click **Detect BPM** (uses multi-band spectral flux with slow-intro gating plus Camelot key detection).
 2. **Review or edit**: Low/medium confidence results show a warning icon; click the detected BPM number on any card to adjust it manually.
 3. **Adjust tempo**: Enter a **Target BPM** (`20–300`), pick **WAV (Lossless)** or **MP3 (Compressed)**, verify **Output folder**, and click **Apply target BPM** (`<targetBPM>BPM_<Name>.<ext>`).
 

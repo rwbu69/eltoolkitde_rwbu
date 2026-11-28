@@ -215,8 +215,8 @@ export default function SettingsView() {
               <Toggle
                 checked={settings.enableAnimeThemes}
                 onChange={(checked) => updateSettings({ enableAnimeThemes: checked })}
-                label="Enable Anime Themes Downloader"
-                description="Shows the Anime Themes Downloader tab on the navigation rail."
+                label="Enable Anime Song Database"
+                description="Shows the Anime Song Database tab (AnimeThemes + AniList + BPM/Key) on the navigation rail."
                 variant="checkbox"
               />
             </div>
