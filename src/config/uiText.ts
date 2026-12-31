@@ -96,8 +96,11 @@ export function formatFriendlyError(
   if (/HTTP 5\d\d|Service Unavailable|Bad Gateway|Gateway Timeout/i.test(raw)) {
     return 'The service is temporarily unavailable. Please try again shortly.';
   }
+  if (/Login required|Sign in to confirm|cookies|age-restricted|private video|Unable to extract/i.test(raw)) {
+    return 'This post requires login/cookies or could not be extracted. Configure Browser Cookies or cookies.txt in Settings.';
+  }
   if (/HTTP 403|Access is denied|PermissionDenied|blocking automated requests/i.test(raw)) {
-    return 'Access was blocked or denied. Check permissions or try again later.';
+    return 'Access was blocked or denied. Check permissions or configure Browser Cookies in Settings.';
   }
   if (/os error 32|NotFound|No such file|ENOENT/i.test(raw)) {
     return 'A required file is missing or currently open in another program.';

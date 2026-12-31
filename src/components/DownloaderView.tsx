@@ -83,6 +83,15 @@ export default function DownloaderView() {
 
   const getUniqueUrls = (urls: string[]) => [...new Set(urls)];
 
+  useEffect(() => {
+    if (!confirmation) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setConfirmation(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [confirmation]);
+
   const queueInspectedUrls = (urls: string[], infos: VideoInfo[]) => {
     infos.forEach((info, index) => {
       const url = urls[index];
@@ -269,42 +278,6 @@ export default function DownloaderView() {
                 {notice && (
                   <InlineNotice message={notice} tone="error" />
                 )}
-                {confirmation && (
-                  <div className="mt-3 rounded-xl border-2 border-toska bg-softtoska p-3 text-ink">
-                    <div className="flex items-start gap-2">
-                      <AlertTriangle className="w-4 h-4 shrink-0 text-toska" />
-                      <div className="text-[11px] font-mono">
-                        <p className="font-black">Review download job</p>
-                        <p className="mt-1">
-                          This will add approximately {confirmation.totalItems} item(s) from {confirmation.urls.length} link(s).
-                        </p>
-                        {confirmation.infos.some(info => info.isPlaylist) && (
-                          <p className="mt-1 font-bold">
-                            Playlist detected. Entries will be queued individually.
-                          </p>
-                        )}
-                      </div>
-                    </div>
-                    <div className="flex gap-2 mt-3">
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        onClick={() => setConfirmation(null)}
-                        className="flex-1"
-                      >
-                        Cancel
-                      </Button>
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        onClick={() => queueInspectedUrls(confirmation.urls, confirmation.infos)}
-                        className="flex-1"
-                      >
-                        Queue downloads
-                      </Button>
-                    </div>
-                  </div>
-                )}
               </div>
             </Panel>
           </Column>
@@ -422,7 +395,7 @@ export default function DownloaderView() {
 
                   <PanelScrollArea className="flex flex-col gap-2 h-full p-2.5">
                     {isQueuePaused && (
-                      <div className="rounded-xl border-2 border-oshipink bg-softpink p-3 text-ink shadow-game-thin animate-pulse">
+                      <div className="rounded-xl border-2 border-oshipink bg-softpink p-3 text-ink shadow-game-thin">
                         <div className="flex items-start justify-between gap-2">
                           <div className="flex items-start gap-2">
                             <AlertTriangle className="w-4 h-4 shrink-0 text-oshipink mt-0.5" />
@@ -532,6 +505,61 @@ export default function DownloaderView() {
           </Column>
         </PageLayout>
       </div>
+      {confirmation && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+          onClick={() => setConfirmation(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="confirm-download-title"
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border-4 border-ink bg-panel p-5 text-ink shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border-2 border-ink bg-softtoska text-toska">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h3 id="confirm-download-title" className="text-sm font-black uppercase tracking-wider">
+                  Confirm Download Batch
+                </h3>
+                <p className="mt-1.5 text-xs font-mono leading-relaxed">
+                  Ready to queue approximately <span className="font-black text-toska">{confirmation.totalItems}</span> item(s) from{' '}
+                  <span className="font-black">{confirmation.urls.length}</span> link(s) as{' '}
+                  <span className="font-black uppercase">{format}</span>
+                  {format === 'mp3' ? ` (${settings.defaultAudioBitrate})` : ` (${settings.defaultVideoQuality})`}.
+                </p>
+                {confirmation.infos.some(info => info.isPlaylist) && (
+                  <p className="mt-2 rounded-lg border border-toska/40 bg-softtoska px-2.5 py-1.5 text-[11px] font-mono font-bold">
+                    Playlist detected — entries will be queued individually.
+                  </p>
+                )}
+              </div>
+            </div>
+            <div className="mt-5 flex gap-2.5">
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => setConfirmation(null)}
+                className="flex-1"
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                autoFocus
+                onClick={() => queueInspectedUrls(confirmation.urls, confirmation.infos)}
+                className="flex-1"
+              >
+                Queue {confirmation.totalItems} Download{confirmation.totalItems === 1 ? '' : 's'}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

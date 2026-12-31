@@ -56,7 +56,6 @@ export function WaveformTrimmer({
   useEffect(() => {
     let isCancelled = false;
     let wsInstance: WaveSurfer | null = null;
-    let blobUrl: string | null = null;
 
     async function init() {
       if (!containerRef.current || !filePath) return;
@@ -75,15 +74,9 @@ export function WaveformTrimmer({
 
         if (isCancelled) return;
 
-        // 2. For audio files, create a blob URL; for video files, stream via Tauri assetProtocol
+        // 2. Stream both video and audio directly via Tauri assetProtocol (zero RAM copy)
         if (isVideo) {
           dispatchDebug('trimmer', 'Streaming video via assetProtocol', { filePath, videoSrc });
-        } else {
-          blobUrl = await WaveformService.createMediaBlobUrl(filePath);
-          if (isCancelled) {
-            if (blobUrl) URL.revokeObjectURL(blobUrl);
-            return;
-          }
         }
 
         // 3. Setup Plugins
@@ -110,9 +103,7 @@ export function WaveformTrimmer({
           container: containerRef.current,
           ...(isVideo && videoRef.current
             ? { media: videoRef.current }
-            : blobUrl
-              ? { url: blobUrl }
-              : {}),
+            : { url: convertFileSrc(filePath) }),
           peaks: peaksData?.peaks && peaksData.peaks.length > 0 ? [peaksData.peaks] : undefined,
           duration: peaksData?.duration_seconds,
           waveColor: '#a6adc8',
@@ -216,9 +207,6 @@ export function WaveformTrimmer({
         } catch {
           // ignore cleanup errors
         }
-      }
-      if (blobUrl) {
-        URL.revokeObjectURL(blobUrl);
       }
     };
   }, [filePath]);
@@ -356,7 +344,7 @@ export function WaveformTrimmer({
       {/* Waveform Canvas Area */}
       <div className="relative w-full rounded-xl bg-panel border-2 border-subtleborder overflow-hidden min-h-[105px] flex flex-col justify-center">
         {isLoading && (
-          <div className="absolute inset-0 z-10 flex items-center justify-center bg-panel/80 backdrop-blur-xs gap-2 font-mono text-xs text-muted">
+          <div className="absolute inset-0 z-10 flex items-center justify-center bg-panel/90 gap-2 font-mono text-xs text-muted">
             <Loader2 className="w-4 h-4 text-oshipink animate-spin" />
             <span>Analyzing audio waveform</span>
           </div>

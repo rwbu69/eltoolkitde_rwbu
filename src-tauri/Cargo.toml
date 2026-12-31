@@ -1,6 +1,6 @@
 [package]
 name = "eltoolkitde-rwbu"
-version = "0.1.4"
+version = "0.1.5"
 description = "A Tauri App"
 authors = ["you"]
 edition = "2021"
@@ -25,20 +25,52 @@ serde_json = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 scraper = "0.22"
 tokio = { version = "1", features = ["sync", "time"] }
-lofty = "0.21"
-symphonia = { version = "0.5", features = ["all"] }
-tauri-plugin-shell = "2"
+lofty = "0.26"
+symphonia = { version = "0.6", features = ["all"] }
+symphonia-opus = "0.1"
+stratum-dsp = "2.2"
+triseratops = "0.2"
+tauri-plugin-shell = "2.6"
 tauri-plugin-dialog = "2"
 tauri-plugin-fs = "2"
-tauri-plugin-notification = "2.3.3"
+tauri-plugin-notification = "2.8"
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
-tauri = { version = "2", features = ["tray-icon"] }
+tauri = { version = "2", features = ["protocol-asset", "tray-icon"] }
 tauri-plugin-single-instance = "2.4.2"
+
+[profile.dev.package.stratum-dsp]
+opt-level = 3
+
+[profile.dev.package.symphonia]
+opt-level = 3
+
+[profile.dev.package.symphonia-core]
+opt-level = 3
+
+[profile.dev.package.symphonia-bundle-mp3]
+opt-level = 3
+
+[profile.dev.package.symphonia-codec-aac]
+opt-level = 3
+
+[profile.dev.package.symphonia-bundle-flac]
+opt-level = 3
+
+[profile.dev.package.symphonia-codec-vorbis]
+opt-level = 3
+
+[profile.dev.package.symphonia-opus]
+opt-level = 3
+
+[profile.dev.package.rustfft]
+opt-level = 3
 
 [profile.release]
 panic = "abort"
 codegen-units = 1
 lto = true
-opt-level = "s"
+opt-level = 3
 strip = true

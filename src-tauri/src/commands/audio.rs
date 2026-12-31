@@ -33,7 +33,7 @@ pub async fn read_audio_tags(path: String) -> Result<AudioMetadataDto, String> {
                 title: tag.title().as_deref().map(str::to_string),
                 artist: tag.artist().as_deref().map(str::to_string),
                 album: tag.album().as_deref().map(str::to_string),
-                year: tag.year(),
+                year: tag.date().map(|d| d.year as u32),
                 track: tag.track(),
                 genre: tag.genre().as_deref().map(str::to_string),
                 duration_seconds: Some(duration),
@@ -88,7 +88,10 @@ pub async fn write_audio_tags(path: String, tags: AudioMetadataDto) -> Result<()
             tag.set_album(album);
         }
         if let Some(year) = tags.year {
-            tag.set_year(year);
+            tag.set_date(lofty::tag::items::timestamp::Timestamp {
+                year: year as u16,
+                ..Default::default()
+            });
         }
         if let Some(track) = tags.track {
             tag.set_track(track);
@@ -488,18 +491,28 @@ fn detect_audio_key_from_samples(samples: &[f32], sample_rate: u32) -> (String, 
 
 struct SymphoniaTrackDecoder {
     format: Box<dyn symphonia::core::formats::FormatReader>,
-    decoder: Box<dyn symphonia::core::codecs::Decoder>,
+    decoder: Box<dyn symphonia::core::codecs::audio::AudioDecoder>,
     track_id: u32,
     sample_rate: u32,
     n_frames: Option<u64>,
 }
 
+fn build_codec_registry() -> symphonia::core::codecs::registry::CodecRegistry {
+    use symphonia::core::codecs::registry::CodecRegistry;
+    use symphonia::core::common::Tier;
+
+    let mut registry = CodecRegistry::new();
+    symphonia::default::register_enabled_codecs(&mut registry);
+    registry.register_audio_decoder_at_tier::<symphonia_opus::OpusDecoder>(Tier::Fallback);
+    registry
+}
+
 fn open_symphonia_decoder(path: &str) -> Result<SymphoniaTrackDecoder, String> {
-    use symphonia::core::codecs::DecoderOptions;
-    use symphonia::core::formats::FormatOptions;
+    use symphonia::core::codecs::audio::AudioDecoderOptions;
+    use symphonia::core::formats::probe::Hint;
+    use symphonia::core::formats::{FormatOptions, TrackType};
     use symphonia::core::io::MediaSourceStream;
     use symphonia::core::meta::MetadataOptions;
-    use symphonia::core::probe::Hint;
 
     let file = std::fs::File::open(path).map_err(|e| format!("Failed to open audio: {e}"))?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
@@ -509,22 +522,28 @@ fn open_symphonia_decoder(path: &str) -> Result<SymphoniaTrackDecoder, String> {
         hint.with_extension(ext);
     }
 
-    let probed = symphonia::default::get_probe()
-        .format(
+    let format = symphonia::default::get_probe()
+        .probe(
             &hint,
             mss,
-            &FormatOptions::default(),
-            &MetadataOptions::default(),
+            FormatOptions::default(),
+            MetadataOptions::default(),
         )
         .map_err(|e| format!("Unsupported format: {e}"))?;
 
-    let format = probed.format;
-    let track = format.default_track().ok_or("No default audio track")?;
+    let track = format
+        .default_track(TrackType::Audio)
+        .ok_or("No default audio track")?;
     let track_id = track.id;
-    let sample_rate = track.codec_params.sample_rate.unwrap_or(44100);
-    let n_frames = track.codec_params.n_frames;
-    let decoder = symphonia::default::get_codecs()
-        .make(&track.codec_params, &DecoderOptions::default())
+    let audio_params = track
+        .codec_params
+        .as_ref()
+        .and_then(|p| p.audio())
+        .ok_or("Track has no audio codec parameters")?;
+    let sample_rate = audio_params.sample_rate.unwrap_or(44100);
+    let n_frames = track.num_frames;
+    let decoder = build_codec_registry()
+        .make_audio_decoder(audio_params, &AudioDecoderOptions::default())
         .map_err(|e| format!("Codec unsupported: {e}"))?;
 
     Ok(SymphoniaTrackDecoder {
@@ -536,29 +555,90 @@ fn open_symphonia_decoder(path: &str) -> Result<SymphoniaTrackDecoder, String> {
     })
 }
 
-pub fn analyze_audio_file_sync(
-    path: &str,
-    min_bpm: f64,
-    max_bpm: f64,
-) -> Result<AudioAnalysisDto, String> {
-    use symphonia::core::audio::SampleBuffer;
+/// Streams mono f32 samples from a decoded Symphonia GenericAudioBufferRef.
+/// Uses a zero-copy planar fast-path for `GenericAudioBufferRef::F32` (MP3/AAC/Vorbis/Opus).
+/// Returns `false` if the caller requested early stop.
+fn for_each_mono_sample(
+    decoded: &symphonia::core::audio::GenericAudioBufferRef<'_>,
+    interleaved: &mut Vec<f32>,
+    mut on_sample: impl FnMut(f32) -> bool,
+) -> bool {
+    use symphonia::core::audio::{Audio, GenericAudioBufferRef};
 
-    let min_b = min_bpm.clamp(30.0, 300.0);
-    let max_b = max_bpm.clamp(min_b + 10.0, 320.0);
+    if let GenericAudioBufferRef::F32(buf) = decoded {
+        let channels = buf.spec().channels().count().max(1);
+        let frames = buf.frames();
+        if channels == 1 {
+            if let Some(ch0) = buf.plane(0) {
+                for &s in ch0 {
+                    if !on_sample(s) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+        }
+        if channels == 2 {
+            if let (Some(left), Some(right)) = (buf.plane(0), buf.plane(1)) {
+                for i in 0..frames {
+                    if !on_sample((left[i] + right[i]) * 0.5) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+        }
+        let inv_ch = 1.0 / (channels as f32);
+        for i in 0..frames {
+            let mut sum = 0.0f32;
+            for ch in 0..channels {
+                if let Some(plane) = buf.plane(ch) {
+                    sum += plane[i];
+                }
+            }
+            if !on_sample(sum * inv_ch) {
+                return false;
+            }
+        }
+        return true;
+    }
 
+    let channels = decoded.spec().channels().count().max(1);
+    interleaved.clear();
+    decoded.copy_to_vec_interleaved(interleaved);
+    let inv_ch = 1.0 / (channels as f32);
+    for frame in interleaved.chunks(channels) {
+        let mono = frame.iter().sum::<f32>() * inv_ch;
+        if !on_sample(mono) {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn decode_mono_f32_sync(path: &str, max_seconds: Option<usize>) -> Result<(Vec<f32>, u32), String> {
     let SymphoniaTrackDecoder {
         mut format,
         mut decoder,
+        track_id,
         sample_rate,
         ..
     } = open_symphonia_decoder(path)?;
 
-    let max_samples = (sample_rate as usize) * 90;
-    let mut mono_samples: Vec<f32> = Vec::with_capacity(max_samples);
+    let max_samples = max_seconds
+        .map(|s| (sample_rate as usize).saturating_mul(s))
+        .unwrap_or(usize::MAX);
+    let mut mono_samples: Vec<f32> = Vec::with_capacity(
+        max_seconds
+            .map(|s| (sample_rate as usize).saturating_mul(s).min(4_000_000))
+            .unwrap_or(1_024_000),
+    );
+    let mut interleaved: Vec<f32> = Vec::new();
 
     while mono_samples.len() < max_samples {
         let packet = match format.next_packet() {
-            Ok(packet) => packet,
+            Ok(Some(packet)) => packet,
+            Ok(None) => break,
             Err(symphonia::core::errors::Error::IoError(ref e))
                 if e.kind() == std::io::ErrorKind::UnexpectedEof =>
             {
@@ -567,29 +647,40 @@ pub fn analyze_audio_file_sync(
             Err(_) => break,
         };
 
+        if packet.track_id != track_id {
+            continue;
+        }
+
         let decoded = match decoder.decode(&packet) {
             Ok(decoded) => decoded,
             Err(_) => continue,
         };
 
-        let spec = *decoded.spec();
-        let mut sample_buf = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
-        sample_buf.copy_interleaved_ref(decoded);
-        let samples = sample_buf.samples();
-        let channels = spec.channels.count();
-
-        for frame in samples.chunks(channels) {
-            let mono = frame.iter().sum::<f32>() / (channels as f32);
+        let keep_going = for_each_mono_sample(&decoded, &mut interleaved, |mono| {
             mono_samples.push(mono);
-            if mono_samples.len() >= max_samples {
-                break;
-            }
+            mono_samples.len() < max_samples
+        });
+        if !keep_going {
+            break;
         }
     }
 
     if mono_samples.is_empty() {
         return Err("No audio samples could be decoded".to_string());
     }
+
+    Ok((mono_samples, sample_rate))
+}
+
+pub fn analyze_audio_file_sync(
+    path: &str,
+    min_bpm: f64,
+    max_bpm: f64,
+) -> Result<AudioAnalysisDto, String> {
+    let min_b = min_bpm.clamp(30.0, 300.0);
+    let max_b = max_bpm.clamp(min_b + 10.0, 320.0);
+
+    let (mono_samples, sample_rate) = decode_mono_f32_sync(path, Some(90))?;
 
     let (bpm, confidence, candidates) =
         calculate_tempo_autocorr(&mono_samples, sample_rate, min_b, max_b);
@@ -632,127 +723,141 @@ pub struct WaveformDataDto {
     pub duration_seconds: f64,
 }
 
+pub fn compute_waveform_and_optional_mono(
+    path: &str,
+    target_buckets: usize,
+    collect_mono_max_seconds: Option<usize>,
+) -> Result<(Vec<f32>, f64, Vec<f32>, u32), String> {
+    let SymphoniaTrackDecoder {
+        mut format,
+        mut decoder,
+        track_id,
+        sample_rate: raw_sample_rate,
+        n_frames,
+    } = open_symphonia_decoder(path)?;
+    let sample_rate = raw_sample_rate as f64;
+
+    const MICRO_CHUNK: usize = 256;
+    let mut micro_min = 0.0f32;
+    let mut micro_max = 0.0f32;
+    let mut micro_count = 0;
+    let mut intermediate_peaks: Vec<f32> = Vec::new();
+    let mut total_samples: usize = 0;
+    let mut interleaved: Vec<f32> = Vec::new();
+
+    let max_mono_samples = collect_mono_max_seconds
+        .map(|s| s.saturating_mul(raw_sample_rate as usize))
+        .unwrap_or(0);
+    let mut mono_samples: Vec<f32> = if max_mono_samples > 0 {
+        Vec::with_capacity(max_mono_samples.min((raw_sample_rate as usize) * 300))
+    } else {
+        Vec::new()
+    };
+
+    loop {
+        let packet = match format.next_packet() {
+            Ok(Some(packet)) => packet,
+            Ok(None) => break,
+            Err(symphonia::core::errors::Error::IoError(ref e))
+                if e.kind() == std::io::ErrorKind::UnexpectedEof =>
+            {
+                break;
+            }
+            Err(_) => break,
+        };
+
+        if packet.track_id != track_id {
+            continue;
+        }
+
+        let decoded = match decoder.decode(&packet) {
+            Ok(decoded) => decoded,
+            Err(_) => continue,
+        };
+
+        for_each_mono_sample(&decoded, &mut interleaved, |mono| {
+            if max_mono_samples > 0 && mono_samples.len() < max_mono_samples {
+                mono_samples.push(mono);
+            }
+            if mono < micro_min {
+                micro_min = mono;
+            }
+            if mono > micro_max {
+                micro_max = mono;
+            }
+            micro_count += 1;
+            total_samples += 1;
+
+            if micro_count >= MICRO_CHUNK {
+                intermediate_peaks.push(micro_min);
+                intermediate_peaks.push(micro_max);
+                micro_min = 0.0;
+                micro_max = 0.0;
+                micro_count = 0;
+            }
+            true
+        });
+    }
+
+    if micro_count > 0 {
+        intermediate_peaks.push(micro_min);
+        intermediate_peaks.push(micro_max);
+    }
+
+    if total_samples == 0 || intermediate_peaks.is_empty() {
+        return Err("No audio samples could be decoded".to_string());
+    }
+
+    let duration_seconds = if let Some(frames) = n_frames {
+        if frames > 0 {
+            frames as f64 / sample_rate
+        } else {
+            total_samples as f64 / sample_rate
+        }
+    } else {
+        total_samples as f64 / sample_rate
+    };
+
+    let pairs_count = intermediate_peaks.len() / 2;
+    let mut final_peaks = Vec::with_capacity(target_buckets * 2);
+
+    if pairs_count <= target_buckets {
+        final_peaks.extend_from_slice(&intermediate_peaks);
+    } else {
+        let chunk_size = pairs_count as f64 / target_buckets as f64;
+        for i in 0..target_buckets {
+            let start_idx = (i as f64 * chunk_size).floor() as usize;
+            let end_idx = (((i + 1) as f64 * chunk_size).ceil() as usize).min(pairs_count);
+
+            let mut b_min = 0.0f32;
+            let mut b_max = 0.0f32;
+            for p in start_idx..end_idx {
+                let min_val = intermediate_peaks[p * 2];
+                let max_val = intermediate_peaks[p * 2 + 1];
+                if min_val < b_min {
+                    b_min = min_val;
+                }
+                if max_val > b_max {
+                    b_max = max_val;
+                }
+            }
+            final_peaks.push(b_min);
+            final_peaks.push(b_max);
+        }
+    }
+
+    Ok((final_peaks, duration_seconds, mono_samples, raw_sample_rate))
+}
+
 #[tauri::command]
 pub async fn get_audio_waveform(
     path: String,
     target_peaks: Option<usize>,
 ) -> Result<WaveformDataDto, String> {
     tokio::task::spawn_blocking(move || {
-        use symphonia::core::audio::SampleBuffer;
-
         let target_buckets = target_peaks.unwrap_or(800).clamp(100, 3000);
-
-        let SymphoniaTrackDecoder {
-            mut format,
-            mut decoder,
-            track_id,
-            sample_rate: raw_sample_rate,
-            n_frames,
-        } = open_symphonia_decoder(&path)?;
-        let sample_rate = raw_sample_rate as f64;
-
-        // Streaming micro-chunk downsampling to keep RAM footprint < 4MB
-        const MICRO_CHUNK: usize = 256;
-        let mut micro_min = 0.0f32;
-        let mut micro_max = 0.0f32;
-        let mut micro_count = 0;
-        let mut intermediate_peaks: Vec<f32> = Vec::new();
-        let mut total_samples: usize = 0;
-
-        loop {
-            let packet = match format.next_packet() {
-                Ok(packet) => packet,
-                Err(symphonia::core::errors::Error::IoError(ref e))
-                    if e.kind() == std::io::ErrorKind::UnexpectedEof =>
-                {
-                    break;
-                }
-                Err(_) => break,
-            };
-
-            if packet.track_id() != track_id {
-                continue;
-            }
-
-            let decoded = match decoder.decode(&packet) {
-                Ok(decoded) => decoded,
-                Err(_) => continue,
-            };
-
-            let spec = *decoded.spec();
-            let mut sample_buf = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
-            sample_buf.copy_interleaved_ref(decoded);
-            let samples = sample_buf.samples();
-            let channels = spec.channels.count().max(1);
-
-            for frame in samples.chunks(channels) {
-                let mono = frame.iter().sum::<f32>() / (channels as f32);
-                if mono < micro_min {
-                    micro_min = mono;
-                }
-                if mono > micro_max {
-                    micro_max = mono;
-                }
-                micro_count += 1;
-                total_samples += 1;
-
-                if micro_count >= MICRO_CHUNK {
-                    intermediate_peaks.push(micro_min);
-                    intermediate_peaks.push(micro_max);
-                    micro_min = 0.0;
-                    micro_max = 0.0;
-                    micro_count = 0;
-                }
-            }
-        }
-
-        if micro_count > 0 {
-            intermediate_peaks.push(micro_min);
-            intermediate_peaks.push(micro_max);
-        }
-
-        if total_samples == 0 || intermediate_peaks.is_empty() {
-            return Err("No audio samples could be decoded".to_string());
-        }
-
-        let duration_seconds = if let Some(frames) = n_frames {
-            if frames > 0 {
-                frames as f64 / sample_rate
-            } else {
-                total_samples as f64 / sample_rate
-            }
-        } else {
-            total_samples as f64 / sample_rate
-        };
-
-        // Resample intermediate_peaks into target_buckets * 2
-        let pairs_count = intermediate_peaks.len() / 2;
-        let mut final_peaks = Vec::with_capacity(target_buckets * 2);
-
-        if pairs_count <= target_buckets {
-            final_peaks.extend_from_slice(&intermediate_peaks);
-        } else {
-            let chunk_size = pairs_count as f64 / target_buckets as f64;
-            for i in 0..target_buckets {
-                let start_idx = (i as f64 * chunk_size).floor() as usize;
-                let end_idx = (((i + 1) as f64 * chunk_size).ceil() as usize).min(pairs_count);
-
-                let mut b_min = 0.0f32;
-                let mut b_max = 0.0f32;
-                for p in start_idx..end_idx {
-                    let min_val = intermediate_peaks[p * 2];
-                    let max_val = intermediate_peaks[p * 2 + 1];
-                    if min_val < b_min {
-                        b_min = min_val;
-                    }
-                    if max_val > b_max {
-                        b_max = max_val;
-                    }
-                }
-                final_peaks.push(b_min);
-                final_peaks.push(b_max);
-            }
-        }
+        let (final_peaks, duration_seconds, _, _) =
+            compute_waveform_and_optional_mono(&path, target_buckets, None)?;
 
         Ok(WaveformDataDto {
             peaks: final_peaks,

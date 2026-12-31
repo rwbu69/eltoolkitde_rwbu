@@ -1,6 +1,99 @@
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::process::Command as ProcessCommand;
 use tauri::Manager;
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct AppReleaseCheckDto {
+    pub current_version: String,
+    pub latest_version: String,
+    pub has_update: bool,
+    pub release_url: String,
+    pub notes: String,
+    pub published_at: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitHubLatestRelease {
+    tag_name: String,
+    html_url: String,
+    body: Option<String>,
+    published_at: Option<String>,
+}
+
+pub fn parse_semver_tuple(raw: &str) -> Option<(u64, u64, u64)> {
+    let cleaned = raw
+        .trim()
+        .trim_start_matches("app-v")
+        .trim_start_matches('v');
+    let core = cleaned.split('-').next().unwrap_or(cleaned);
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    Some((major, minor, patch))
+}
+
+#[tauri::command]
+pub async fn check_app_release_fallback(
+    state: tauri::State<'_, crate::state::AppState>,
+) -> Result<AppReleaseCheckDto, String> {
+    let current_version = env!("CARGO_PKG_VERSION").to_string();
+    let resp = state
+        .http_client
+        .get("https://api.github.com/repos/rwbu69/eltoolkitde_rwbu/releases/latest")
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .map_err(|e| format!("Failed to check GitHub releases: {e}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("GitHub releases returned HTTP {}", resp.status()));
+    }
+
+    let body = resp
+        .text()
+        .await
+        .map_err(|e| format!("Failed to read GitHub release response: {e}"))?;
+    let release: GitHubLatestRelease = serde_json::from_str(&body)
+        .map_err(|e| format!("Failed to parse GitHub release JSON: {e}"))?;
+
+    let latest_clean = release
+        .tag_name
+        .trim()
+        .trim_start_matches("app-v")
+        .trim_start_matches('v')
+        .to_string();
+
+    let has_update = match (
+        parse_semver_tuple(&latest_clean),
+        parse_semver_tuple(&current_version),
+    ) {
+        (Some(latest), Some(current)) => latest > current,
+        _ => latest_clean != current_version,
+    };
+
+    Ok(AppReleaseCheckDto {
+        current_version,
+        latest_version: latest_clean,
+        has_update,
+        release_url: release.html_url,
+        notes: release.body.unwrap_or_default(),
+        published_at: release.published_at,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_semver_tuple;
+
+    #[test]
+    fn parses_app_v_and_plain_semver_tags() {
+        assert_eq!(parse_semver_tuple("app-v0.1.5"), Some((0, 1, 5)));
+        assert_eq!(parse_semver_tuple("v0.1.4"), Some((0, 1, 4)));
+        assert!(parse_semver_tuple("app-v0.1.5") > parse_semver_tuple("0.1.4"));
+    }
+}
 
 #[tauri::command]
 pub async fn update_ytdlp(app: tauri::AppHandle) -> Result<String, String> {

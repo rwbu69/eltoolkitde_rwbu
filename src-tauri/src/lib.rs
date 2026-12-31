@@ -22,7 +22,9 @@ pub fn run() {
 
     #[cfg(desktop)]
     {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        builder = builder
+            .plugin(tauri_plugin_process::init())
+            .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();
                 let _ = window.set_focus();
@@ -36,6 +38,10 @@ pub fn run() {
 
             #[cfg(desktop)]
             {
+                if app.config().plugins.0.contains_key("updater") {
+                    app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
+                }
+
                 let quit_i = MenuItem::with_id(app, "quit", "Keluar", true, None::<&str>)?;
                 let show_i = MenuItem::with_id(app, "show", "Tampilkan", true, None::<&str>)?;
                 let menu = Menu::with_items(app, &[&show_i, &quit_i])?;
@@ -101,6 +107,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::system::setup_ffmpeg_location,
             commands::updater::update_ytdlp,
+            commands::updater::check_app_release_fallback,
             commands::system::close_splashscreen,
             commands::system::safe_rename,
             commands::system::set_close_behavior,
@@ -114,6 +121,11 @@ pub fn run() {
             commands::audio::write_audio_tags,
             commands::audio::detect_audio_bpm,
             commands::audio::get_audio_waveform,
+            commands::beatgrid::analyze_and_embed_mp3_grid,
+            commands::beatgrid::load_cue_track_data,
+            commands::beatgrid::save_mp3_beatgrid_and_cues,
+            commands::beatgrid::export_rekordbox_xml,
+            commands::beatgrid::export_traktor_nml,
             commands::animethemes::set_animethemes_enabled,
             commands::animethemes::animethemes_search,
             commands::animethemes::animethemes_suggest,

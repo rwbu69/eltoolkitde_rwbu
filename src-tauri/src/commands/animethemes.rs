@@ -9,7 +9,6 @@ use tauri::Emitter;
 const ANIMETHEMES_GRAPHQL_URL: &str = "https://rs.animethemes.moe/graphql";
 const ANILIST_GRAPHQL_URL: &str = "https://graphql.anilist.co";
 const ANIMETHEMES_REFERER: &str = "https://animethemes.moe/";
-const USER_AGENT: &str = "ElToolkitDeRWBU/0.1.4";
 
 const ANIME_FIELDS_FRAGMENT: &str = r#"
   slug
@@ -375,10 +374,11 @@ pub async fn animethemes_fetch_covers(
         ));
     }
 
-    let client = build_client(6)?;
     let payload = serde_json::json!({ "query": format!("query {{\n{fields}}}") });
-    let Ok(res) = client
+    let Ok(res) = state
+        .http_client
         .post(ANILIST_GRAPHQL_URL)
+        .timeout(Duration::from_secs(6))
         .header("Content-Type", "application/json")
         .body(payload.to_string())
         .send()
@@ -459,9 +459,10 @@ pub async fn animethemes_analyze_theme(
         }
     }
 
-    let client = build_client(60)?;
-    let res = client
+    let res = state
+        .http_client
         .get(&audio_url)
+        .timeout(Duration::from_secs(60))
         .header("Referer", ANIMETHEMES_REFERER)
         .send()
         .await
@@ -553,14 +554,6 @@ pub async fn animethemes_analyze_theme(
     }
 
     Ok(analysis)
-}
-
-fn build_client(timeout_secs: u64) -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .timeout(Duration::from_secs(timeout_secs))
-        .user_agent(USER_AGENT)
-        .build()
-        .map_err(|e| format!("Failed to initialize HTTP client: {e}"))
 }
 
 fn rate_limit_error(res: &reqwest::Response) -> String {
@@ -778,9 +771,8 @@ pub async fn animethemes_search(
         "#
     );
 
-    let client = build_client(20)?;
     let data: SearchData =
-        post_graphql(&client, &gql, serde_json::json!({ "q": trimmed })).await?;
+        post_graphql(&state.http_client, &gql, serde_json::json!({ "q": trimmed })).await?;
 
     let mut results = Vec::new();
     let mut seen_slugs = HashSet::new();
@@ -835,7 +827,7 @@ pub async fn animethemes_search(
         }
         let batch_query = format!("query {{\n{fields}}}");
         if let Ok(mut map) = post_graphql::<std::collections::HashMap<String, Option<RawAnime>>>(
-            &client,
+            &state.http_client,
             &batch_query,
             serde_json::json!({}),
         )
@@ -884,10 +876,11 @@ pub async fn animethemes_download(
     }
 
     let part_path = std::path::PathBuf::from(format!("{dest_path}.part"));
-    let client = build_client(300)?;
 
-    let mut res = client
+    let mut res = state
+        .http_client
         .get(&url)
+        .timeout(Duration::from_secs(300))
         .header("Referer", ANIMETHEMES_REFERER)
         .send()
         .await
@@ -1012,9 +1005,8 @@ pub async fn animethemes_suggest(
         }
     "#;
 
-    let client = build_client(10)?;
     let data: SearchData =
-        post_graphql(&client, gql, serde_json::json!({ "q": trimmed })).await?;
+        post_graphql(&state.http_client, gql, serde_json::json!({ "q": trimmed })).await?;
 
     let mut suggestions = Vec::new();
     let mut seen = HashSet::new();

@@ -20,6 +20,8 @@ export interface VideoInfo {
   entries?: PlaylistItem[];
 }
 
+import { maybeEmbedMp3BeatGrid, type AutoEmbedBpmGridMode, type BeatGridEmbedResult } from './beatgrid';
+
 export interface DownloadProgress {
   percent: number;
   speed: string;
@@ -27,6 +29,8 @@ export interface DownloadProgress {
   status: string; // 'fetching', 'downloading', 'done', 'error'
   playlistCurrent?: number;
   playlistTotal?: number;
+  bpmGridResult?: BeatGridEmbedResult | null;
+  outputPaths?: string[];
 }
 
 export interface DownloadOptions {
@@ -39,6 +43,7 @@ export interface DownloadOptions {
   cookiesFilePath?: string;
   browserForCookies?: string;
   rateLimit?: string;
+  autoEmbedBpmGrid?: AutoEmbedBpmGridMode;
 }
 
 export class YtDlpService {
@@ -76,55 +81,40 @@ export class YtDlpService {
     return null;
   }
 
-  static async getMediaVideoCodec(filePath: string): Promise<string | null> {
+  static async probeMediaSummary(filePath: string): Promise<{
+    videoCodec: string | null;
+    hasAudio: boolean;
+    durationSec: number;
+  }> {
     try {
       const ffprobe = Command.sidecar('ffprobe', [
         '-v', 'error',
-        '-select_streams', 'v:0',
-        '-show_entries', 'stream=codec_name',
-        '-of', 'default=noprint_wrappers=1:nokey=1',
+        '-show_entries', 'format=duration:stream=codec_type,codec_name',
+        '-of', 'json',
         filePath
       ]);
       const res = await ffprobe.execute();
       if (res.code === 0 && res.stdout.trim()) {
-        return res.stdout.trim().toLowerCase();
+        const parsed = JSON.parse(res.stdout) as {
+          format?: { duration?: string | number };
+          streams?: Array<{ codec_type?: string; codec_name?: string }>;
+        };
+        const streams = Array.isArray(parsed.streams) ? parsed.streams : [];
+        const videoStream = streams.find((s) => s.codec_type === 'video');
+        const hasAudio = streams.some((s) => s.codec_type === 'audio');
+        const rawDuration = typeof parsed.format?.duration === 'number'
+          ? parsed.format.duration
+          : parseFloat(String(parsed.format?.duration ?? '0'));
+        return {
+          videoCodec: videoStream?.codec_name ? videoStream.codec_name.toLowerCase() : null,
+          hasAudio,
+          durationSec: Number.isFinite(rawDuration) && rawDuration > 0 ? rawDuration : 0,
+        };
       }
     } catch (e) {
-      console.warn('Failed to probe video codec:', e);
+      console.warn('Failed to probe media summary:', e);
     }
-    return null;
-  }
-
-  private static async hasAudioStream(filePath: string): Promise<boolean> {
-    try {
-      const ffprobe = Command.sidecar('ffprobe', [
-        '-v', 'error',
-        '-select_streams', 'a:0',
-        '-show_entries', 'stream=codec_type',
-        '-of', 'default=noprint_wrappers=1:nokey=1',
-        filePath
-      ]);
-      const res = await ffprobe.execute();
-      return res.code === 0 && res.stdout.trim().length > 0;
-    } catch {
-      return false;
-    }
-  }
-
-  static async getMediaDuration(filePath: string): Promise<number> {
-    try {
-      const ffprobe = Command.sidecar('ffprobe', [
-        '-v', 'error',
-        '-show_entries', 'format=duration',
-        '-of', 'default=noprint_wrappers=1:nokey=1',
-        filePath
-      ]);
-      const res = await ffprobe.execute();
-      const parsed = parseFloat(res.stdout);
-      return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
-    } catch {
-      return 0;
-    }
+    return { videoCodec: null, hasAudio: false, durationSec: 0 };
   }
 
   static async getAvailableEncoders(): Promise<Set<string>> {
@@ -236,7 +226,7 @@ export class YtDlpService {
       entries: isPlaylist && data.entries ? data.entries.map((e: any) => ({
         title: e.title || e.id || 'Untitled media',
         id: e.id,
-        url: e.url || (e.id && e.id.length === 11 ? `https://www.youtube.com/watch?v=${e.id}` : e.id || e.webpage_url),
+        url: e.webpage_url || e.url || (e.id && e.id.length === 11 ? `https://www.youtube.com/watch?v=${e.id}` : e.id),
         thumbnail: e.thumbnail || e.thumbnails?.[0]?.url || (e.id && e.id.length === 11 ? `https://i.ytimg.com/vi/${e.id}/mqdefault.jpg` : undefined),
       })) : []
     };
@@ -255,7 +245,8 @@ export class YtDlpService {
       audioBitrate = '320k',
       cookiesFilePath,
       browserForCookies,
-      rateLimit
+      rateLimit,
+      autoEmbedBpmGrid = 'songs-only'
     } = options;
     const ffmpegLocation = await this.getFfmpegLocation();
     const jsRuntime = await this.getJsRuntimeArg(ffmpegLocation);
@@ -301,14 +292,20 @@ export class YtDlpService {
       template = '%(title)s-VIDEO.%(ext)s';
     }
 
+    const isPlaylistOrChannel = /[?&]list=|\/playlist\b|\/channel\/|\/@/i.test(url) || Boolean(rateLimit);
+    const pacingArgs = isPlaylistOrChannel
+      ? ['--sleep-requests', '1.5', '--min-sleep-interval', '1', '--max-sleep-interval', '3']
+      : ['--sleep-requests', '0.5'];
+
     const dlArgs = [
       '--encoding', 'utf-8',
       '--newline',
       '--progress-delta', '1',
       '--no-overwrites',
-      '--sleep-requests', '1.5',
-      '--min-sleep-interval', '1',
-      '--max-sleep-interval', '3',
+      '--trim-filenames', '140',
+      '--concurrent-fragments', '4',
+      '--throttled-rate', '100K',
+      ...pacingArgs,
       '--retry-sleep', 'fragment:exp=1:20',
       '--print', 'after_move:[final_path] %(filepath)s',
       '--embed-thumbnail',
@@ -455,7 +452,8 @@ export class YtDlpService {
               if (cancelled) break;
               try {
                 if (await exists(file)) {
-                  const detectedCodec = await YtDlpService.getMediaVideoCodec(file);
+                  const probe = await YtDlpService.probeMediaSummary(file);
+                  const detectedCodec = probe.videoCodec;
                   if (detectedCodec) {
                     dispatchLog(`[codec-check] Probed ${file} -> codec: ${detectedCodec}`);
                   }
@@ -463,10 +461,10 @@ export class YtDlpService {
                     ? (detectedCodec === 'h264' || detectedCodec === 'hevc')
                     : detectedCodec === targetCodec;
                   const needsTranscode = Boolean(detectedCodec && !isAllowedNative);
-                  const needsAudioStrip = Boolean(detectedCodec) && !needsTranscode && format === 'video-only' && (await YtDlpService.hasAudioStream(file));
+                  const needsAudioStrip = Boolean(detectedCodec) && !needsTranscode && format === 'video-only' && probe.hasAudio;
 
                   if (needsTranscode || needsAudioStrip) {
-                    const durationSec = await YtDlpService.getMediaDuration(file);
+                    const durationSec = probe.durationSec;
                     onProgress({ percent: 0, speed: 'FFmpeg', eta: '--', status: 'processing' });
                     dispatchLog(
                       needsTranscode
@@ -483,9 +481,11 @@ export class YtDlpService {
                     let lastFfmpegStderr = '';
                     for (const candidate of encoderCandidates) {
                       if (cancelled) break;
+                      const useHwDecode = needsTranscode && candidate.encoder !== 'libx264' && candidate.encoder !== 'libx265';
                       const ffmpegArgs = [
                         '-hide_banner',
                         '-y',
+                        ...(useHwDecode ? ['-hwaccel', 'auto'] : []),
                         '-i', file,
                         '-map', '0:v:0',
                         ...candidate.args,
@@ -556,7 +556,27 @@ export class YtDlpService {
             }
           }
 
-          onProgress({ percent: 100, speed: '--', eta: '--', status: 'done' });
+          let lastBpmGridResult: BeatGridEmbedResult | null = null;
+          if (!cancelled && format === 'mp3' && autoEmbedBpmGrid !== 'off' && downloadedFiles.length > 0) {
+            onProgress({ percent: 99, speed: 'BPM/Grid', eta: '--', status: 'processing' });
+            const uniqueAudioFiles = [...new Set(downloadedFiles)];
+            for (const file of uniqueAudioFiles) {
+              if (cancelled) break;
+              const gridRes = await maybeEmbedMp3BeatGrid(file, autoEmbedBpmGrid);
+              if (gridRes) {
+                lastBpmGridResult = gridRes;
+              }
+            }
+          }
+
+          onProgress({
+            percent: 100,
+            speed: '--',
+            eta: '--',
+            status: 'done',
+            bpmGridResult: lastBpmGridResult,
+            outputPaths: format === 'mp3' ? [...new Set(downloadedFiles)] : undefined,
+          });
           resolve();
           await notifySuccess('Download complete', `Task complete: ${options.url}`);
         } else {

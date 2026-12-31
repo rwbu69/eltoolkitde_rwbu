@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Circle, Clock, X, RotateCcw, Trash2 } from 'lucide-react';
 import type { QueueItem } from '../../store/useAppStore';
+import { formatBeatGridBadge } from '../../services/beatgrid';
 import { getStatusLabel } from '../../config/uiText';
 import { ProgressBar } from '../ui/ProgressBar';
 
@@ -83,6 +84,18 @@ export const QueueItemCard = React.memo(function QueueItemCard({
             <span className={`block text-xs font-bold truncate ${textClass}`} title={item.title || item.url}>
               {item.title || item.url}
             </span>
+            {item.status === 'done' && item.bpmGridResult && (
+              <span
+                className={`inline-block mt-1 px-1.5 py-0.5 rounded-md border text-[10px] font-mono font-bold ${
+                  item.bpmGridResult.embedded
+                    ? 'border-toska/40 bg-panel text-toska'
+                    : 'border-black/20 dark:border-white/20 bg-panel/70 text-muted'
+                }`}
+                title={item.bpmGridResult.reason ?? 'Embedded ID3v2.3 TBPM, TKEY & Serato BeatGrid'}
+              >
+                {formatBeatGridBadge(item.bpmGridResult)}
+              </span>
+            )}
           </div>
         </div>
         

@@ -1,7 +1,4 @@
 import { invoke } from '@tauri-apps/api/core';
-import { readFile, stat } from '@tauri-apps/plugin-fs';
-
-const MAX_BLOB_PREVIEW_BYTES = 250 * 1024 * 1024;
 
 export interface WaveformData {
   peaks: number[];
@@ -18,33 +15,6 @@ export const WaveformService = {
       path: filePath,
       targetPeaks,
     });
-  },
-
-  /**
-   * Creates an in-memory blob URL for the local media file so WaveSurfer can preview audio playback.
-   */
-  async createMediaBlobUrl(filePath: string): Promise<string | null> {
-    try {
-      const info = await stat(filePath);
-      if (info.size > MAX_BLOB_PREVIEW_BYTES) {
-        return null;
-      }
-    } catch {
-      // Proceed if stat is unavailable in test/mock environments
-    }
-    const bytes = await readFile(filePath);
-    const ext = filePath.split('.').pop()?.toLowerCase() || '';
-
-    let mimeType = 'audio/mpeg';
-    if (ext === 'wav') mimeType = 'audio/wav';
-    else if (ext === 'flac') mimeType = 'audio/flac';
-    else if (ext === 'm4a' || ext === 'aac') mimeType = 'audio/mp4';
-    else if (ext === 'ogg') mimeType = 'audio/ogg';
-    else if (ext === 'webm') mimeType = 'audio/webm';
-    else if (ext === 'mp4') mimeType = 'video/mp4';
-
-    const blob = new Blob([bytes], { type: mimeType });
-    return URL.createObjectURL(blob);
   },
 
   /**

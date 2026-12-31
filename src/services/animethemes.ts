@@ -4,6 +4,9 @@ import { exists, remove, rename } from '@tauri-apps/plugin-fs';
 import { joinPath } from '../utils/path';
 import { dispatchDebug, dispatchLog } from '../utils/toolkitEvents';
 import { YtDlpService } from './ytdlp';
+import { parseFfmpegDurationSeconds, parseFfmpegTimeSeconds } from './ffmpeg';
+import { formatBeatGridBadge, maybeEmbedMp3BeatGrid } from './beatgrid';
+import { useAppStore } from '../store/useAppStore';
 
 export interface AnimeThemeVideo {
   basename: string;
@@ -245,7 +248,7 @@ export class AnimeThemesService {
       onStatus?.(format === 'mp3' ? 'Downloading audio...' : 'Downloading WebM...');
       await this.downloadRaw(sourceUrl, tempSource);
 
-      const durationSec = await YtDlpService.getMediaDuration(tempSource);
+      let durationSec = 0;
 
       if (format === 'mp3') {
         onStatus?.(`Converting MP3 (${audioBitrate})...`);
@@ -261,9 +264,12 @@ export class AnimeThemesService {
         ];
         const cmd = Command.sidecar('ffmpeg', args);
         cmd.stderr.on('data', (line: string) => {
-          const m = line.match(/time=\s*(\d+):(\d+):(\d+(?:\.\d+)?)/);
-          if (m && durationSec > 0) {
-            const cur = parseInt(m[1], 10) * 3600 + parseInt(m[2], 10) * 60 + parseFloat(m[3]);
+          if (durationSec <= 0) {
+            const parsed = parseFfmpegDurationSeconds(line);
+            if (parsed) durationSec = parsed;
+          }
+          const cur = parseFfmpegTimeSeconds(line);
+          if (cur !== null && durationSec > 0) {
             const pct = Math.min(99, Math.round((cur / durationSec) * 100));
             onStatus?.(`Converting MP3 ${pct}%`);
           }
@@ -274,7 +280,20 @@ export class AnimeThemesService {
         }
         await rename(tempOut, finalPath);
         dispatchLog(`[animethemes] Converted ${fileName} to MP3 (${audioBitrate})`);
-        onStatus?.('Saved');
+        const embedMode = useAppStore.getState().settings.autoEmbedBpmGrid;
+        let gridRes = null;
+        if (embedMode !== 'off') {
+          onStatus?.('Embedding BPM & Beat Grid...');
+          gridRes = await maybeEmbedMp3BeatGrid(finalPath, embedMode, { isKnownSong: true });
+        }
+        useAppStore.getState().addSessionCueTrack({
+          path: finalPath,
+          title: metadata?.songTitle || fileName.replace(/\.mp3$/i, ''),
+          source: 'animethemes',
+          bpm: gridRes?.bpm ?? metadata?.bpm,
+          camelot: gridRes?.camelot ?? metadata?.key,
+        });
+        onStatus?.(gridRes ? `Saved (${formatBeatGridBadge(gridRes)})` : 'Saved');
         return finalPath;
       }
 
@@ -290,9 +309,11 @@ export class AnimeThemesService {
       let converted = false;
       for (const candidate of candidates) {
         onStatus?.(`Converting ${format.toUpperCase()} (${candidate.encoder})...`);
+        const useHwDecode = candidate.encoder !== 'libx264' && candidate.encoder !== 'libx265';
         const args = [
           '-hide_banner',
           '-y',
+          ...(useHwDecode ? ['-hwaccel', 'auto'] : []),
           '-i', tempSource,
           '-map', '0:v:0',
           ...candidate.args,
@@ -308,9 +329,12 @@ export class AnimeThemesService {
 
         const cmd = Command.sidecar('ffmpeg', args);
         cmd.stderr.on('data', (line: string) => {
-          const m = line.match(/time=\s*(\d+):(\d+):(\d+(?:\.\d+)?)/);
-          if (m && durationSec > 0) {
-            const cur = parseInt(m[1], 10) * 3600 + parseInt(m[2], 10) * 60 + parseFloat(m[3]);
+          if (durationSec <= 0) {
+            const parsed = parseFfmpegDurationSeconds(line);
+            if (parsed) durationSec = parsed;
+          }
+          const cur = parseFfmpegTimeSeconds(line);
+          if (cur !== null && durationSec > 0) {
             const pct = Math.min(99, Math.round((cur / durationSec) * 100));
             onStatus?.(`Converting ${format.toUpperCase()} ${pct}%`);
           }

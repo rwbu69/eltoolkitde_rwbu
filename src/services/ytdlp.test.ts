@@ -183,7 +183,7 @@ describe('YtDlpService', () => {
     expect(args[oIndex + 1]).toBe('%(title)s-VIDEO.%(ext)s');
   });
 
-  it('passes sleep pacing without hardcoding player_client overrides by default', async () => {
+  it('passes conservative concurrent fragments and playlist-aware sleep pacing by default', async () => {
     execute.mockResolvedValue({
       code: 0,
       stdout: '',
@@ -197,10 +197,24 @@ describe('YtDlpService', () => {
     }, vi.fn());
 
     const calls = sidecar.mock.calls as unknown as [string, string[]][];
-    const args = calls[0][1];
-    expect(args).toContain('--sleep-requests');
-    expect(args).toContain('1.5');
-    expect(args).not.toContain('youtube:player_client=android,web');
+    const singleArgs = calls[0][1];
+    expect(singleArgs).toContain('--concurrent-fragments');
+    expect(singleArgs).toContain('4');
+    expect(singleArgs).toContain('--sleep-requests');
+    expect(singleArgs).toContain('0.5');
+    expect(singleArgs).not.toContain('--min-sleep-interval');
+    expect(singleArgs).not.toContain('youtube:player_client=android,web');
+
+    await YtDlpService.downloadMedia({
+      url: 'https://www.youtube.com/playlist?list=PL123',
+      format: 'mp4',
+      outputDir: 'C:\\Videos',
+    }, vi.fn());
+
+    const playlistArgs = (sidecar.mock.calls as unknown as [string, string[]][])[1][1];
+    expect(playlistArgs).toContain('--sleep-requests');
+    expect(playlistArgs).toContain('1.5');
+    expect(playlistArgs).toContain('--min-sleep-interval');
   });
 
   it('includes flat-playlist in fetchVideoInfo without hardcoding player_client overrides', async () => {
@@ -284,5 +298,44 @@ describe('YtDlpService', () => {
     const args = calls[0][1];
     expect(args).toContain('--js-runtimes');
     expect(args[args.indexOf('--js-runtimes') + 1]).toBe('quickjs:C:\\Temp\\eltoolkit_ffmpeg\\qjs.exe');
+  });
+
+  it('passes --trim-filenames 140 for long TikTok/Instagram/Twitter captions', async () => {
+    execute.mockResolvedValue({
+      code: 0,
+      stdout: '',
+      stderr: '',
+    });
+
+    await YtDlpService.downloadMedia({
+      url: 'https://www.tiktok.com/@user/video/1234567890',
+      format: 'mp4',
+      outputDir: 'C:\\Videos',
+    }, vi.fn());
+
+    const calls = sidecar.mock.calls as unknown as [string, string[]][];
+    const args = calls[0][1];
+    expect(args).toContain('--trim-filenames');
+    expect(args[args.indexOf('--trim-filenames') + 1]).toBe('140');
+  });
+
+  it('prefers webpage_url over bare id when expanding Instagram/Twitter carousels', async () => {
+    execute.mockResolvedValue({
+      code: 0,
+      stdout: JSON.stringify({
+        _type: 'playlist',
+        title: 'Instagram Carousel',
+        entries: [
+          { id: 'item_1', title: 'Clip 1', webpage_url: 'https://www.instagram.com/p/abc123/?img_index=1' },
+          { id: 'item_2', title: 'Clip 2', url: 'https://x.com/user/status/999/video/2' },
+        ],
+      }),
+      stderr: '',
+    });
+
+    const info = await YtDlpService.fetchVideoInfo('https://www.instagram.com/p/abc123/');
+    expect(info.isPlaylist).toBe(true);
+    expect(info.entries?.[0].url).toBe('https://www.instagram.com/p/abc123/?img_index=1');
+    expect(info.entries?.[1].url).toBe('https://x.com/user/status/999/video/2');
   });
 });

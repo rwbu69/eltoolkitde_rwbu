@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "ElToolkitDeRWBU",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "identifier": "com.rwbu.eltoolkitderwbu",
   "build": {
     "beforeDevCommand": "node scripts/setup-sidecars.cjs && npm run vite:dev",
@@ -23,10 +23,11 @@
       {
         "label": "splashscreen",
         "url": "/splashscreen.html",
-        "width": 320,
-        "height": 400,
+        "width": 280,
+        "height": 360,
         "decorations": false,
-        "transparent": true,
+        "transparent": false,
+        "shadow": false,
         "alwaysOnTop": true,
         "resizable": false,
         "center": true
@@ -41,6 +42,7 @@
     }
   },
   "bundle": {
+    "createUpdaterArtifacts": true,
     "publisher": "RWBU",
     "shortDescription": "All-in-one desktop audio, video, and media toolkit powered by yt-dlp and FFmpeg.",
     "category": "Utility",
@@ -85,6 +87,14 @@
           "y": 220
         }
       }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IENBODg3OTkzMzM3QzYyMUIKUldRYllud3prM21JeWtBa3plOWI5dUV6VFM0V3Azb0NMOFJ6VFVqaDBnVVBPM0dNK3ZZZ1JwaEwK",
+      "endpoints": [
+        "https://github.com/rwbu69/eltoolkitde_rwbu/releases/latest/download/latest.json"
+      ]
     }
   }
 }

@@ -4,6 +4,8 @@ import pLimit from 'p-limit';
 import { YtDlpService, DownloadProgress, DownloadOptions } from '../services/ytdlp';
 import { invoke } from '@tauri-apps/api/core';
 import type { AudioBitrate, VideoCodec, VideoQuality } from '../config/mediaSettings';
+import type { AutoEmbedBpmGridMode, BeatGridEmbedResult } from '../services/beatgrid';
+import type { AppUpdateInfo } from '../services/updater';
 import { isValidMediaUrl, normalizeConcurrency, normalizeRateLimit } from '../utils/validation';
 
 const CURRENT_SETTINGS_VERSION = 2;
@@ -52,6 +54,9 @@ export interface AppSettings {
   enableKhinsider: boolean;
   enableAnimeThemes: boolean;
   debugMode: boolean;
+  autoEmbedBpmGrid: AutoEmbedBpmGridMode;
+  autoSyncDjBridgeFiles: boolean;
+  checkAppUpdatesOnStartup: boolean;
 }
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -70,6 +75,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   enableKhinsider: false,
   enableAnimeThemes: false,
   debugMode: false,
+  autoEmbedBpmGrid: 'songs-only',
+  autoSyncDjBridgeFiles: true,
+  checkAppUpdatesOnStartup: true,
 };
 
 export type QueueItemStatus = 'pending' | 'fetching' | 'downloading' | 'processing' | 'expanded' | 'done' | 'error' | 'canceled';
@@ -82,6 +90,16 @@ export interface QueueDownloadOptions {
   cookiesFilePath: string;
   browserForCookies: string;
   rateLimit: string;
+  autoEmbedBpmGrid?: AutoEmbedBpmGridMode;
+}
+
+export interface SessionCueTrack {
+  path: string;
+  title: string;
+  source: 'downloader' | 'khinsider' | 'animethemes' | 'local';
+  addedAt: number;
+  bpm?: number;
+  camelot?: string;
 }
 
 export interface QueueItem {
@@ -94,6 +112,7 @@ export interface QueueItem {
   options: QueueDownloadOptions;
   playlistItemCount?: number;
   progress?: DownloadProgress;
+  bpmGridResult?: BeatGridEmbedResult | null;
   error?: string;
   cancelFn?: () => void;
 }
@@ -126,6 +145,14 @@ interface AppState {
   clearCompleted: (statuses?: QueueItemStatus[]) => void;
   cancelItem: (id: string) => void;
   cancelAllDownloads: () => void;
+
+  sessionCueTracks: SessionCueTrack[];
+  addSessionCueTrack: (track: Omit<SessionCueTrack, 'addedAt'>) => void;
+  removeSessionCueTrack: (path: string) => void;
+  clearSessionCueTracks: () => void;
+
+  availableUpdate: AppUpdateInfo | null;
+  setAvailableUpdate: (info: AppUpdateInfo | null) => void;
 }
 
 let activeLimit = pLimit(DEFAULT_SETTINGS.maxConcurrentDownloads);
@@ -179,10 +206,23 @@ async function executeDownloadJob(
     };
 
     const { task, cancel } = await YtDlpService.downloadMedia(downloadOptions, (progress) => {
+      if (progress.status === 'done' && format === 'mp3' && progress.outputPaths?.length) {
+        for (const filePath of progress.outputPaths) {
+          const baseName = filePath.split(/[/\\]/).pop()?.replace(/\.mp3$/i, '') || titleOverride || 'Downloaded Track';
+          get().addSessionCueTrack({
+            path: filePath,
+            title: baseName,
+            source: 'downloader',
+            bpm: progress.bpmGridResult?.bpm ?? undefined,
+            camelot: progress.bpmGridResult?.camelot ?? undefined,
+          });
+        }
+      }
       set(s => ({
         queue: s.queue.map(q => q.id === id ? {
           ...q,
           progress,
+          bpmGridResult: progress.bpmGridResult !== undefined ? progress.bpmGridResult : q.bpmGridResult,
           status: progress.status === 'done' || progress.status === 'error' || progress.status === 'canceled' || progress.status === 'processing'
             ? progress.status
             : 'downloading'
@@ -263,6 +303,7 @@ export const useAppStore = create<AppState>()(
           cookiesFilePath: state.settings.cookiesFilePath,
           browserForCookies: state.settings.browserForCookies,
           rateLimit: state.settings.rateLimitSpeed,
+          autoEmbedBpmGrid: state.settings.autoEmbedBpmGrid,
         };
 
         if (!isValidMediaUrl(url)) {
@@ -416,6 +457,7 @@ export const useAppStore = create<AppState>()(
           cookiesFilePath: state.settings.cookiesFilePath,
           browserForCookies: state.settings.browserForCookies,
           rateLimit: state.settings.rateLimitSpeed,
+          autoEmbedBpmGrid: state.settings.autoEmbedBpmGrid,
         };
 
         const newItems: QueueItem[] = [];
@@ -507,7 +549,34 @@ export const useAppStore = create<AppState>()(
           isQueuePaused: false,
           pauseReason: ''
         }));
-      }
+      },
+
+      sessionCueTracks: [],
+      addSessionCueTrack: (track) => {
+        set((s) => {
+          const existingIdx = s.sessionCueTracks.findIndex((t) => t.path === track.path);
+          const nextTrack: SessionCueTrack = { ...track, addedAt: Date.now() };
+          if (existingIdx >= 0) {
+            const copy = [...s.sessionCueTracks];
+            copy[existingIdx] = { ...copy[existingIdx], ...nextTrack };
+            return { sessionCueTracks: copy };
+          }
+          return { sessionCueTracks: [nextTrack, ...s.sessionCueTracks] };
+        });
+      },
+      removeSessionCueTrack: (path) => {
+        set((s) => ({
+          sessionCueTracks: s.sessionCueTracks.filter((t) => t.path !== path),
+        }));
+      },
+      clearSessionCueTracks: () => {
+        set({ sessionCueTracks: [] });
+      },
+
+      availableUpdate: null,
+      setAvailableUpdate: (info) => {
+        set({ availableUpdate: info });
+      },
     }),
     {
       name: 'eltoolkit-storage',

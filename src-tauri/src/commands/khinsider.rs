@@ -7,7 +7,6 @@ use std::time::{Duration, Instant};
 use tauri::Emitter;
 
 const KHINSIDER_BASE_URL: &str = "https://downloads.khinsider.com";
-const KHINSIDER_REQUEST_INTERVAL: Duration = Duration::from_millis(900);
 const KHINSIDER_CACHE_TTL: Duration = Duration::from_secs(300);
 const KHINSIDER_CACHE_MAX_ENTRIES: usize = 100;
 
@@ -276,17 +275,6 @@ fn parse_khinsider_html(html: &str, page_url: &str) -> KhinsiderPage {
     }
 }
 
-async fn wait_for_khinsider_request_slot(state: &AppState) {
-    let mut last_request = state.khinsider_request_gate.lock().await;
-    if let Some(previous) = *last_request {
-        let elapsed = previous.elapsed();
-        if elapsed < KHINSIDER_REQUEST_INTERVAL {
-            tokio::time::sleep(KHINSIDER_REQUEST_INTERVAL - elapsed).await;
-        }
-    }
-    *last_request = Some(Instant::now());
-}
-
 fn retry_after_duration(response: &reqwest::Response) -> Option<Duration> {
     response
         .headers()
@@ -307,12 +295,8 @@ async fn fetch_khinsider_html(state: &AppState, url: &str) -> Result<String, Str
             }
         }
     }
-    let client = reqwest::Client::builder()
-        .user_agent("ElToolkitDeRWBU/0.1 (+https://github.com/rwbu69/eltoolkitde_rwbu)")
-        .build()
-        .map_err(|error| format!("Could not create Khinsider client: {error}"))?;
+    let client = &state.http_client;
     for attempt in 0..3 {
-        wait_for_khinsider_request_slot(state).await;
         let response = client
             .get(url)
             .header("Accept", "text/html,application/xhtml+xml")
@@ -427,19 +411,9 @@ pub async fn download_khinsider_file(
         return Err("A file with this name already exists.".to_string());
     }
 
-    let _download_slot = state
-        .khinsider_download_slots
-        .clone()
-        .acquire_owned()
-        .await
-        .map_err(|_| "Khinsider download queue is unavailable.".to_string())?;
-    let client = reqwest::Client::builder()
-        .user_agent("ElToolkitDeRWBU/0.1 (+https://github.com/rwbu69/eltoolkitde_rwbu)")
-        .build()
-        .map_err(|error| format!("Could not create download client: {error}"))?;
+    let client = &state.http_client;
     let mut response = 'download: loop {
         for attempt in 0..3 {
-            wait_for_khinsider_request_slot(&state).await;
             let response = client
                 .get(&url)
                 .header("Accept", "audio/mpeg,audio/flac,*/*;q=0.8")

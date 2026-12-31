@@ -1,4 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
+import { maybeEmbedMp3BeatGrid, type BeatGridEmbedResult } from './beatgrid';
+import { useAppStore } from '../store/useAppStore';
 
 export interface KhinsiderCategory {
   name: string;
@@ -42,14 +44,37 @@ export class KhinsiderService {
     return invoke('resolve_khinsider_track', { url });
   }
 
-  static downloadFile(
+  static async downloadFile(
     url: string,
     outputDir: string,
     fileName: string,
     downloadId: string,
-    subfolder?: string
+    subfolder?: string,
+    onStatus?: (status: string) => void,
+    onBeatGrid?: (result: BeatGridEmbedResult | null) => void,
   ): Promise<string> {
-    return invoke<string>('download_khinsider_file', { url, outputDir, fileName, downloadId, subfolder });
+    const savedPath = await invoke<string>('download_khinsider_file', {
+      url,
+      outputDir,
+      fileName,
+      downloadId,
+      subfolder,
+    });
+    const embedMode = useAppStore.getState().settings.autoEmbedBpmGrid;
+    let gridRes: BeatGridEmbedResult | null = null;
+    if (embedMode !== 'off' && savedPath.toLowerCase().endsWith('.mp3')) {
+      onStatus?.('Embedding BPM & Grid...');
+      gridRes = await maybeEmbedMp3BeatGrid(savedPath, embedMode, { isKnownSong: true });
+      onBeatGrid?.(gridRes);
+    }
+    useAppStore.getState().addSessionCueTrack({
+      path: savedPath,
+      title: fileName.replace(/\.(mp3|flac)$/i, ''),
+      source: 'khinsider',
+      bpm: gridRes?.bpm ?? undefined,
+      camelot: gridRes?.camelot ?? undefined,
+    });
+    return savedPath;
   }
 
   static cancelDownload(downloadId: string): Promise<void> {

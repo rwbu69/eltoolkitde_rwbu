@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { Command } from '@tauri-apps/plugin-shell';
 import { exists, remove, rename } from '@tauri-apps/plugin-fs';
+import pLimit from 'p-limit';
 import { basename, joinPath } from '../utils/path';
 import { dispatchLog } from '../utils/toolkitEvents';
 
@@ -76,24 +77,34 @@ export class BpmService {
     isCancelled: () => boolean = () => false
   ): Promise<{ file: string, originalBPM: number, confidence: 'high' | 'medium' | 'low', candidates: number[] }[]> {
     dispatchLog(`[bpm] Starting batch BPM detection for ${files.length} files...`);
-    const results: { file: string, originalBPM: number, confidence: 'high' | 'medium' | 'low', candidates: number[] }[] = [];
-    
-    for (const [index, file] of files.entries()) {
-      if (isCancelled()) break;
-      const fileName = basename(file) || 'unknown';
-      try {
-        onProgress({ file: fileName, status: 'detecting', percent: 50 });
-        const { bpm: originalBPM, confidence, candidates } = await this.detectBPM(file, range?.min, range?.max);
-        onProgress({ file: fileName, originalBPM, confidence, status: 'done', percent: Math.round(((index + 1) / files.length) * 100) });
-        results.push({ file, originalBPM, confidence, candidates });
-      } catch (err: any) {
-        console.error('Error detecting', file, err);
-        dispatchLog(`[bpm ERROR] Failed detecting ${fileName}: ${err.message || String(err)}`);
-        onProgress({ file: fileName, status: 'error', percent: 0 });
-      }
-    }
+
+    const concurrency = Math.min(4, typeof navigator !== 'undefined' && navigator.hardwareConcurrency ? navigator.hardwareConcurrency : 2);
+    const limit = pLimit(Math.max(1, concurrency));
+    let completed = 0;
+
+    const results = await Promise.all(
+      files.map((file) =>
+        limit(async () => {
+          if (isCancelled()) return null;
+          const fileName = basename(file) || 'unknown';
+          try {
+            onProgress({ file: fileName, status: 'detecting', percent: Math.round((completed / files.length) * 100) });
+            const { bpm: originalBPM, confidence, candidates } = await this.detectBPM(file, range?.min, range?.max);
+            completed += 1;
+            onProgress({ file: fileName, originalBPM, confidence, status: 'done', percent: Math.round((completed / files.length) * 100) });
+            return { file, originalBPM, confidence, candidates };
+          } catch (err: any) {
+            console.error('Error detecting', file, err);
+            dispatchLog(`[bpm ERROR] Failed detecting ${fileName}: ${err.message || String(err)}`);
+            onProgress({ file: fileName, status: 'error', percent: 0 });
+            return null;
+          }
+        })
+      )
+    );
+
     dispatchLog(`[bpm] Batch detection completed.`);
-    return results;
+    return results.filter((r): r is NonNullable<typeof r> => r !== null);
   }
 
   static async changeTempo(

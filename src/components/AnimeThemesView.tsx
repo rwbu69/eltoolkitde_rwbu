@@ -90,7 +90,8 @@ function flattenAnimeThemes(anime: AnimeThemeAnime): FlattenedThemeVideo[] {
 }
 
 export default function AnimeThemesView() {
-  const { settings, updateSettings } = useAppStore();
+  const settings = useAppStore((s) => s.settings);
+  const updateSettings = useAppStore((s) => s.updateSettings);
   const [query, setQuery] = useState('');
   const [suggestions, setSuggestions] = useState<AnimeThemeSuggestion[]>([]);
   const [showSuggestions, setShowSuggestions] = useState(false);
@@ -347,7 +348,7 @@ export default function AnimeThemesView() {
       showToast('Select an output folder first.', 'warning');
       return;
     }
-    const limit = pLimit(2);
+    const limit = pLimit(settings.enableConcurrentDownloads ? settings.maxConcurrentDownloads : 1);
     let completed = 0;
 
     await Promise.all(
@@ -813,7 +814,7 @@ export default function AnimeThemesView() {
 
       {/* Preview Modal */}
       {previewItem && selectedAnime && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
           <div className="w-full max-w-2xl bg-panel border-2 border-gameborder rounded-2xl shadow-game-thick overflow-hidden flex flex-col">
             <div className="flex items-center justify-between px-4 py-2.5 border-b border-subtleborder bg-appbg">
               <div className="min-w-0">

@@ -3,6 +3,7 @@ import pLimit from 'p-limit';
 import { listen } from '@tauri-apps/api/event';
 import { ArrowLeft, Download, ExternalLink, FolderOpen, LoaderCircle, Music2, Search, X } from 'lucide-react';
 import { KhinsiderService, KHINSIDER_HOME, type KhinsiderAlbum, type KhinsiderPage, type KhinsiderTrack } from '../services/khinsider';
+import { formatBeatGridBadge, type BeatGridEmbedResult } from '../services/beatgrid';
 import { notifySuccess } from '../utils/toolkitEvents';
 import { useAppStore } from '../store/useAppStore';
 import { Button } from './ui/Button';
@@ -64,12 +65,14 @@ export default function KhinsiderView() {
   const [error, setError] = useState('');
   const { cooldownSeconds, isRateLimited, handleError: handleRateLimitError } = useRateLimitCooldown();
   const [downloadState, setDownloadState] = useState<Record<string, string>>({});
+  const [trackBeatGrid, setTrackBeatGrid] = useState<Record<string, BeatGridEmbedResult | null>>({});
   const [selectedTracks, setSelectedTracks] = useState<Set<string>>(new Set());
   const [resolvingTracks, setResolvingTracks] = useState(false);
   const [selectedDownloadMenuOpen, setSelectedDownloadMenuOpen] = useState(false);
   const selectAllRef = useRef<HTMLInputElement>(null);
   const coverCacheRef = useRef(new Map<string, string>());
-  const { settings, updateSettings } = useAppStore();
+  const settings = useAppStore((s) => s.settings);
+  const updateSettings = useAppStore((s) => s.updateSettings);
   const selectedCount = selectedTracks.size;
 
   const loadPage = async (loader: () => Promise<KhinsiderPage>) => {
@@ -139,7 +142,7 @@ export default function KhinsiderView() {
         } : current);
       }
       setResolvingTracks(true);
-      const resolveLimit = pLimit(2);
+      const resolveLimit = pLimit(Math.max(4, settings.maxConcurrentDownloads));
       const tracks = await Promise.all(albumPage.tracks.map((track) => resolveLimit(async () => {
         if (!track.source_url.startsWith('https://downloads.khinsider.com/')) return track;
         try {
@@ -179,7 +182,19 @@ export default function KhinsiderView() {
     const key = `${track.source_url}:${format}`;
     setDownloadState((current) => ({ ...current, [key]: 'Downloading...' }));
     try {
-      await KhinsiderService.downloadFile(url, settings.defaultOutputDir, outputFileName, key, subfolder);
+      await KhinsiderService.downloadFile(
+        url,
+        settings.defaultOutputDir,
+        outputFileName,
+        key,
+        subfolder,
+        (status) => setDownloadState((current) => ({ ...current, [key]: status })),
+        (gridRes) => {
+          if (gridRes) {
+            setTrackBeatGrid((current) => ({ ...current, [key]: gridRes }));
+          }
+        },
+      );
       setDownloadState((current) => ({ ...current, [key]: 'Downloaded' }));
       showToast(`${outputFileName} downloaded.`, 'success');
       if (nativeNotification) await notifySuccess('Download complete', `${outputFileName} was saved.`);
@@ -410,11 +425,25 @@ export default function KhinsiderView() {
                           <ExternalLink className="w-4 h-4" />
                         </a>
                       </div>
-                      <span className="col-span-2 font-mono text-[10px] text-muted">
-                        {(['mp3', 'flac'] as const)
-                          .map((format) => downloadState[`${track.source_url}:${format}`])
-                          .filter(Boolean)
-                          .join(' / ')}
+                      <span className="col-span-2 font-mono text-[10px] text-muted flex flex-wrap items-center gap-2">
+                        <span>
+                          {(['mp3', 'flac'] as const)
+                            .map((format) => downloadState[`${track.source_url}:${format}`])
+                            .filter(Boolean)
+                            .join(' / ')}
+                        </span>
+                        {trackBeatGrid[`${track.source_url}:mp3`] && (
+                          <span
+                            className={`px-1.5 py-0.5 rounded-md border text-[10px] font-bold ${
+                              trackBeatGrid[`${track.source_url}:mp3`]?.embedded
+                                ? 'border-toska/40 bg-panel text-toska'
+                                : 'border-subtleborder bg-panel text-muted'
+                            }`}
+                            title={trackBeatGrid[`${track.source_url}:mp3`]?.reason ?? 'Embedded ID3v2.3 TBPM, TKEY & Serato BeatGrid'}
+                          >
+                            {formatBeatGridBadge(trackBeatGrid[`${track.source_url}:mp3`]!)}
+                          </span>
+                        )}
                       </span>
                     </div>
                   )) : <InlineNotice message="No tracks were detected on this album page yet." tone="warning" />}

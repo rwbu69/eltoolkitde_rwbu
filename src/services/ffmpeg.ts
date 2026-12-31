@@ -3,6 +3,20 @@ import { exists, mkdir, remove, rename } from '@tauri-apps/plugin-fs';
 import { basename, joinPath } from '../utils/path';
 import { dispatchDebug, dispatchLog, notifySuccess } from '../utils/toolkitEvents';
 
+export function parseFfmpegDurationSeconds(line: string): number | null {
+  const m = line.match(/Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/);
+  if (!m) return null;
+  const total = parseInt(m[1], 10) * 3600 + parseInt(m[2], 10) * 60 + parseFloat(m[3]);
+  return Number.isFinite(total) && total > 0 ? total : null;
+}
+
+export function parseFfmpegTimeSeconds(line: string): number | null {
+  const m = line.match(/time=\s*(\d+):(\d+):(\d+(?:\.\d+)?)/);
+  if (!m) return null;
+  const total = parseInt(m[1], 10) * 3600 + parseInt(m[2], 10) * 60 + parseFloat(m[3]);
+  return Number.isFinite(total) && total >= 0 ? total : null;
+}
+
 export interface Mp3ConvertOptions {
   inputFiles: string[];
   outputRoot: string;
@@ -216,20 +230,6 @@ export class FfmpegService {
         onProgress({ id: inputFile, file: base, status: 'processing', log: 'Starting mirror...', percent: 0 });
 
         let durationInSeconds = 0;
-        try {
-          const ffprobe = Command.sidecar('ffprobe', [
-            '-v', 'error',
-            '-show_entries', 'format=duration',
-            '-of', 'default=noprint_wrappers=1:nokey=1',
-            inputFile,
-          ]);
-          const probeResult = await ffprobe.execute();
-          durationInSeconds = parseFloat(probeResult.stdout);
-        } catch (err) {
-          console.error('Failed to get duration:', err);
-        }
-
-        if (cancelled) break;
 
         await runFfmpegAtomic({
           args: [
@@ -253,12 +253,12 @@ export class FfmpegService {
           onProgress,
           donePercent: 100,
           onStderrLine: (line) => {
-            const timeMatch = line.match(/time=\s*(\d+):(\d+):(\d+\.\d+)/);
-            if (timeMatch && durationInSeconds > 0 && !cancelled) {
-              const h = parseInt(timeMatch[1], 10);
-              const m = parseInt(timeMatch[2], 10);
-              const s = parseFloat(timeMatch[3]);
-              const currentTime = h * 3600 + m * 60 + s;
+            if (durationInSeconds <= 0) {
+              const parsed = parseFfmpegDurationSeconds(line);
+              if (parsed) durationInSeconds = parsed;
+            }
+            const currentTime = parseFfmpegTimeSeconds(line);
+            if (currentTime !== null && durationInSeconds > 0 && !cancelled) {
               const percent = Math.min(100, Math.round((currentTime / durationInSeconds) * 100));
               onProgress({ id: inputFile, file: base, status: 'processing', log: `Mirroring... ${percent}%`, percent });
             }
@@ -400,22 +400,6 @@ export class FfmpegService {
         onProgress({ id: inputFile, file: base, status: 'processing', log: 'Generating GIF...', percent: 0 });
 
         let totalDuration = rangeDuration;
-        if (!hasRange) {
-          try {
-            const ffprobe = Command.sidecar('ffprobe', [
-              '-v', 'error',
-              '-show_entries', 'format=duration',
-              '-of', 'default=noprint_wrappers=1:nokey=1',
-              inputFile,
-            ]);
-            const probeResult = await ffprobe.execute();
-            totalDuration = parseFloat(probeResult.stdout) || 0;
-          } catch {
-            // fallback without percentage
-          }
-        }
-
-        if (cancelled) break;
 
         const scaleFilter = width ? `,scale=${width}:-1:flags=lanczos` : '';
         const vf = `fps=${fps}${scaleFilter},split[s0][s1];[s0]palettegen=stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=5`;
@@ -441,9 +425,12 @@ export class FfmpegService {
           onProgress,
           donePercent: 100,
           onStderrLine: (line) => {
-            const m = line.match(/time=\s*(\d+):(\d+):(\d+\.\d+)/);
-            if (m && totalDuration > 0 && !cancelled) {
-              const cur = parseInt(m[1], 10) * 3600 + parseInt(m[2], 10) * 60 + parseFloat(m[3]);
+            if (!hasRange && totalDuration <= 0) {
+              const parsed = parseFfmpegDurationSeconds(line);
+              if (parsed) totalDuration = parsed;
+            }
+            const cur = parseFfmpegTimeSeconds(line);
+            if (cur !== null && totalDuration > 0 && !cancelled) {
               const percent = Math.min(100, Math.round((cur / totalDuration) * 100));
               onProgress({ id: inputFile, file: base, status: 'processing', log: `Encoding GIF... ${percent}%`, percent });
             }

@@ -8,15 +8,27 @@ import { CustomSelect } from './ui/CustomSelect';
 import { Input } from './ui/Input';
 import { PathPicker } from './ui/PathPicker';
 import { Toggle } from './ui/Toggle';
+import { open } from '@tauri-apps/plugin-shell';
 import { AUDIO_BITRATE_OPTIONS, VIDEO_CODEC_OPTIONS, VIDEO_QUALITY_OPTIONS, type AudioBitrate, type VideoCodec, type VideoQuality } from '../config/mediaSettings';
+import type { AutoEmbedBpmGridMode } from '../services/beatgrid';
+import { checkForAppUpdate, installAppUpdate, type AppUpdateInfo } from '../services/updater';
 import { YtDlpService } from '../services/ytdlp';
 import { InlineNotice } from './ui/InlineNotice';
 import { showToast } from './ui/Toast';
 
 export default function SettingsView() {
-  const { settings, updateSettings } = useAppStore();
+  const settings = useAppStore((s) => s.settings);
+  const updateSettings = useAppStore((s) => s.updateSettings);
   const [isUpdatingYtDlp, setIsUpdatingYtDlp] = useState(false);
   const [updateNotice, setUpdateNotice] = useState('');
+  const [isCheckingAppUpdate, setIsCheckingAppUpdate] = useState(false);
+  const [isInstallingAppUpdate, setIsInstallingAppUpdate] = useState(false);
+  const [installProgressPct, setInstallProgressPct] = useState<number | null>(null);
+  const availableUpdate = useAppStore((s) => s.availableUpdate);
+  const setAvailableUpdate = useAppStore((s) => s.setAvailableUpdate);
+  const [localCheckResult, setLocalCheckResult] = useState<AppUpdateInfo | null>(null);
+  const appUpdateInfo = localCheckResult ?? availableUpdate;
+  const [appUpdateError, setAppUpdateError] = useState('');
   const [concurrentDraft, setConcurrentDraft] = useState(String(settings.maxConcurrentDownloads));
 
   return (
@@ -98,6 +110,62 @@ export default function SettingsView() {
                   className="w-full shrink-0"
                 />
               </div>
+
+              <div>
+                <FormLabel text="Auto-embed BPM & Beat Grid (MP3)" />
+                <CustomSelect
+                  options={[
+                    { value: 'songs-only', label: 'Songs Only (Smart)' },
+                    { value: 'all', label: 'Always Analyze All MP3s' },
+                    { value: 'off', label: 'Off' },
+                  ]}
+                  value={settings.autoEmbedBpmGrid}
+                  onChange={(val) => updateSettings({ autoEmbedBpmGrid: val as AutoEmbedBpmGridMode })}
+                  className="w-full shrink-0"
+                />
+              </div>
+            </div>
+
+            <div className="pt-3 border-t border-subtleborder flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <Toggle
+                checked={settings.autoSyncDjBridgeFiles}
+                onChange={(checked) => updateSettings({ autoSyncDjBridgeFiles: checked })}
+                label="Auto-sync DJ Bridge Files on Cue Save"
+                description="Incrementally updates eltoolkit-rekordbox.xml and eltoolkit-traktor.nml in your output folder without touching live DJ databases."
+                variant="checkbox"
+              />
+              {settings.defaultOutputDir && (
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      const sep = settings.defaultOutputDir.includes('\\') ? '\\' : '/';
+                      const p = `${settings.defaultOutputDir}${sep}eltoolkit-rekordbox.xml`;
+                      void navigator.clipboard.writeText(p).then(() => {
+                        showToast('Copied Rekordbox XML path.', 'success');
+                      });
+                    }}
+                  >
+                    Copy XML Path
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      const sep = settings.defaultOutputDir.includes('\\') ? '\\' : '/';
+                      const p = `${settings.defaultOutputDir}${sep}eltoolkit-traktor.nml`;
+                      void navigator.clipboard.writeText(p).then(() => {
+                        showToast('Copied Traktor NML path.', 'success');
+                      });
+                    }}
+                  >
+                    Copy NML Path
+                  </Button>
+                </div>
+              )}
             </div>
           </div>
 
@@ -181,6 +249,109 @@ export default function SettingsView() {
                   {updateNotice && <InlineNotice message={updateNotice} tone={updateNotice.startsWith('Update failed') ? 'error' : 'success'} />}
                 </div>
               </div>
+            </div>
+
+            <div className="pt-3 border-t border-subtleborder flex flex-col gap-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <Toggle
+                  checked={settings.checkAppUpdatesOnStartup}
+                  onChange={(checked) => updateSettings({ checkAppUpdatesOnStartup: checked })}
+                  label="Check for app updates on startup"
+                  description="Checks GitHub Releases for new ElToolkitDeRWBU versions when the app opens."
+                  variant="checkbox"
+                />
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="md"
+                  icon={RefreshCcw}
+                  disabled={isCheckingAppUpdate || isInstallingAppUpdate}
+                  onClick={async () => {
+                    setIsCheckingAppUpdate(true);
+                    setAppUpdateError('');
+                    try {
+                      const info = await checkForAppUpdate();
+                      setLocalCheckResult(info);
+                      setAvailableUpdate(info.hasUpdate ? info : null);
+                      if (!info.hasUpdate) {
+                        showToast(`You're on the latest version (v${info.currentVersion}).`, 'success');
+                      }
+                    } catch (err) {
+                      const detail = String(err);
+                      setAppUpdateError(detail);
+                      showToast('Could not check for app updates.', 'error', detail);
+                    } finally {
+                      setIsCheckingAppUpdate(false);
+                    }
+                  }}
+                  className="h-10 text-xs shrink-0"
+                >
+                  {isCheckingAppUpdate ? 'Checking...' : 'Check for App Updates'}
+                </Button>
+              </div>
+
+              {appUpdateError && <InlineNotice message={appUpdateError} tone="error" />}
+              {appUpdateInfo && appUpdateInfo.hasUpdate && (
+                <div className="rounded-xl border border-toska/40 bg-panel p-3 flex flex-col gap-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-xs font-zen font-black text-ink">
+                        Update available: v{appUpdateInfo.latestVersion} (current: v{appUpdateInfo.currentVersion})
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {appUpdateInfo.canInAppInstall && appUpdateInfo.updaterHandle ? (
+                        <Button
+                          type="button"
+                          variant="primary"
+                          size="sm"
+                          disabled={isInstallingAppUpdate}
+                          onClick={async () => {
+                            if (!appUpdateInfo.updaterHandle) return;
+                            setIsInstallingAppUpdate(true);
+                            setInstallProgressPct(0);
+                            try {
+                              await installAppUpdate(appUpdateInfo.updaterHandle, (downloaded, total) => {
+                                if (total && total > 0) {
+                                  setInstallProgressPct(Math.min(100, Math.round((downloaded / total) * 100)));
+                                }
+                              });
+                            } catch (err) {
+                              const detail = String(err);
+                              setAppUpdateError(detail);
+                              showToast('App update installation failed.', 'error', detail);
+                              setIsInstallingAppUpdate(false);
+                            }
+                          }}
+                        >
+                          {isInstallingAppUpdate
+                            ? `Installing${installProgressPct !== null ? ` (${installProgressPct}%)` : '...'}`
+                            : 'Install & Restart'}
+                        </Button>
+                      ) : (
+                        <Button
+                          type="button"
+                          variant="primary"
+                          size="sm"
+                          onClick={() => {
+                            void open(appUpdateInfo.releaseUrl);
+                          }}
+                        >
+                          Download Update
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                  {appUpdateInfo.notes && (
+                    <div className="max-h-36 overflow-y-auto rounded-lg border border-subtleborder bg-appbg/60 p-2.5 text-[11px] font-mono text-muted whitespace-pre-wrap leading-relaxed">
+                      {appUpdateInfo.notes}
+                    </div>
+                  )}
+                </div>
+              )}
+              {appUpdateInfo && !appUpdateInfo.hasUpdate && (
+                <InlineNotice message={`Up to date (v${appUpdateInfo.currentVersion}).`} tone="success" />
+              )}
             </div>
           </div>
 

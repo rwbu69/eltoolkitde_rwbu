@@ -19,7 +19,7 @@ import { showToast } from './ui/Toast';
 import { WaveformTrimmer } from './media/WaveformTrimmer';
 
 export default function FfmpegView({ isActive = false }: { isActive?: boolean }) {
-  const { settings } = useAppStore();
+  const settings = useAppStore((s) => s.settings);
   const [mode, setMode] = useState<'mp3' | 'trim' | 'gif' | 'mirror'>('mp3');
 
   const [inputPaths, setInputPaths] = useState<string[]>([]);

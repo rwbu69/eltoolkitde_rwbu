@@ -122,6 +122,7 @@ Need a full walkthrough of where every button lives and how to use each tool? Re
 | **Media Downloader** | Download MP4, MP3, and video-only streams with Active Queue thumbnails, embedded cover art, and Resolume-friendly H.264/H.265 handling | `yt-dlp` + `QuickJS` + `FFmpeg` |
 | **Game Music Browser** | Search, explore, and batch download game soundtracks with album art _(opt-in via Settings)_ | `Reqwest` + `Scraper` (Khinsider) |
 | **Anime Song Database** | Search anime by show, song, or artist; inspect Studio/Genres/Premiered/Synopsis; detect BPM & Camelot Key; copy formatted post info; download direct MP3 or H.264 MP4 | `Reqwest` (`AnimeThemes` + `AniList`) + `Symphonia` + `FFmpeg` |
+| **DJ Cue Studio (`Cue`)** | Compact 4×2 Hot Cue pads, quantized cueing, scrolling waveform & beatgrid editor, Serato/VirtualDJ ID3v2.3 embedding, plus Rekordbox XML & Traktor NML export | `Symphonia` + `stratum-dsp` + `triseratops` + `Lofty` |
 | **Audio & Video Studio** | Interactive waveform trimmer with synced `<video>` preview, frame-accurate cut option, Video → GIF (`palettegen`/`paletteuse`), MP3 extraction, and horizontal mirror | `wavesurfer.js` + `Symphonia` + `FFmpeg` |
 | **BPM Tuner** | DJ-grade multi-band spectral flux BPM & Camelot Key detection (with slow-intro gating), manual BPM correction, and pitch-preserving tempo changes | `Symphonia` + `FFmpeg` |
 | **Metadata Editor** | Pre-fill and edit Title, Artist, Album, and Year across 7 audio formats with one-click restore backups | `Lofty` Rust Engine |
@@ -162,6 +163,14 @@ Need a full walkthrough of where every button lives and how to use each tool? Re
 
 <div align="center">
   <img src="images/enable-other-menu-settings.png" width="76%" alt="Enable Khinsider and Anime Themes Downloader in Settings" />
+</div>
+
+#### DJ Cue Studio (Hot Cues, Beatgrid & VirtualDJ / Serato / Rekordbox / Traktor)
+
+<div align="center">
+  <img src="images/cue-menu.png" width="48%" alt="DJ Cue Studio with 4x2 Hot Cue Pads and Beatgrid" />
+  &nbsp;
+  <img src="images/cue-result.png" width="48%" alt="Embedded Cue Points and BPM Loaded in DJ Software" />
 </div>
 
 </details>

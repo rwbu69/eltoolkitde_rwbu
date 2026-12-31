@@ -21,6 +21,8 @@
     "fs:default",
     "notification:default",
     "notification:allow-request-permission",
+    "updater:default",
+    "process:default",
     {
       "identifier": "shell:allow-execute",
       "allow": [

@@ -1,27 +1,40 @@
-import { useState, useEffect, lazy, Suspense } from 'react';
+import { useState, useEffect, useRef, lazy, Suspense } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { open } from '@tauri-apps/plugin-shell';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { Download, Sliders, Edit3, Settings, Moon, Sun, CheckCircle2, Library, Terminal, Tv } from 'lucide-react';
+import { Download, Sliders, Edit3, Settings, Moon, Sun, CheckCircle2, Library, Terminal, Tv, ArrowUpCircle, Disc3, X } from 'lucide-react';
 import DownloaderView from './components/DownloaderView';
 import RenameView from './components/RenameView';
 import SettingsView from './components/SettingsView';
 import TerminalLogView from './components/TerminalLogView';
+import { Button } from './components/ui/Button';
 import { Titlebar } from './components/ui/Titlebar';
 import { Tooltip } from './components/ui/Tooltip';
 import { useAppStore } from './store/useAppStore';
-import { ToastHost } from './components/ui/Toast';
+import { showToast, ToastHost } from './components/ui/Toast';
 import { setDebugLoggingEnabled } from './utils/toolkitEvents';
+import { checkForAppUpdate, installAppUpdate } from './services/updater';
 import appIcon from './assets/icon.png';
 
 const KhinsiderView = lazy(() => import('./components/KhinsiderView'));
 const AnimeThemesView = lazy(() => import('./components/AnimeThemesView'));
 const AudioStudioView = lazy(() => import('./components/AudioStudioView'));
+const CueView = lazy(() => import('./components/CueView'));
 
-export type MainTab = 'downloader' | 'khinsider' | 'animethemes' | 'studio' | 'rename' | 'settings';
+export type MainTab = 'downloader' | 'khinsider' | 'animethemes' | 'cue' | 'studio' | 'rename' | 'settings';
 
 function App() {
   const [activeTab, setActiveTab] = useState<MainTab>('downloader');
-  const { settings, updateSettings } = useAppStore();
+  const hasCheckedUpdatesRef = useRef(false);
+  const [showUpdateModal, setShowUpdateModal] = useState(false);
+  const [isInstallingUpdate, setIsInstallingUpdate] = useState(false);
+  const [updateProgressPct, setUpdateProgressPct] = useState<number | null>(null);
+  const [updateInstallError, setUpdateInstallError] = useState('');
+  const settings = useAppStore((s) => s.settings);
+  const updateSettings = useAppStore((s) => s.updateSettings);
+  const sessionCueCount = useAppStore((s) => s.sessionCueTracks.length);
+  const availableUpdate = useAppStore((s) => s.availableUpdate);
+  const setAvailableUpdate = useAppStore((s) => s.setAvailableUpdate);
 
   useEffect(() => {
     if (settings.theme === 'dark') {
@@ -42,6 +55,32 @@ function App() {
   useEffect(() => {
     setDebugLoggingEnabled(settings.debugMode);
   }, [settings.debugMode]);
+
+  useEffect(() => {
+    if (!settings.checkAppUpdatesOnStartup || hasCheckedUpdatesRef.current) return;
+    hasCheckedUpdatesRef.current = true;
+    void checkForAppUpdate()
+      .then((info) => {
+        if (!info.hasUpdate) return;
+        setAvailableUpdate(info);
+        setShowUpdateModal(true);
+        showToast(`Update v${info.latestVersion} is available!`, 'info');
+      })
+      .catch(() => {
+        // Silent fail on startup update check (offline / rate-limited)
+      });
+  }, [settings.checkAppUpdatesOnStartup, setAvailableUpdate]);
+
+  useEffect(() => {
+    if (!showUpdateModal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isInstallingUpdate) {
+        setShowUpdateModal(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showUpdateModal, isInstallingUpdate]);
 
   useEffect(() => {
     if (!settings.enableKhinsider && activeTab === 'khinsider') {
@@ -146,6 +185,25 @@ function App() {
                 </Tooltip>
               )}
 
+              <Tooltip text="Cue" position="right">
+                <button
+                  onClick={() => setActiveTab('cue')}
+                  className={`relative w-12 h-12 rounded-2xl border-3 flex items-center justify-center transition-all duration-150 ${
+                    activeTab === 'cue'
+                      ? 'bg-oshipink text-buttontext border-gameborder shadow-game-thin scale-105'
+                      : 'bg-panel text-ink border-transparent hover:border-subtleborder hover:text-ink'
+                  }`}
+                  aria-label="Cue"
+                >
+                  <Disc3 className="w-5 h-5" />
+                  {sessionCueCount > 0 && (
+                    <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-toska text-panel text-[10px] font-mono font-black flex items-center justify-center">
+                      {sessionCueCount}
+                    </span>
+                  )}
+                </button>
+              </Tooltip>
+
               <Tooltip text="Audio Studio" position="right">
                 <button
                   onClick={() => setActiveTab('studio')}
@@ -209,6 +267,7 @@ function App() {
                   {activeTab === 'downloader' && 'Media Downloader'}
                   {activeTab === 'khinsider' && 'Game Music (Khinsider)'}
                   {activeTab === 'animethemes' && 'Anime Song Database'}
+                  {activeTab === 'cue' && 'Cue'}
                   {activeTab === 'studio' && 'Audio Studio'}
                   {activeTab === 'rename' && 'Batch Renamer'}
                   {activeTab === 'settings' && 'Settings'}
@@ -221,6 +280,16 @@ function App() {
 
             {/* Right Status Badges & Controls */}
             <div className="flex items-center gap-2">
+              {availableUpdate && availableUpdate.hasUpdate && (
+                <button
+                  onClick={() => setShowUpdateModal(true)}
+                  className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl border-2 border-toska/60 bg-panel text-toska hover:border-toska transition-colors shadow-sm"
+                  title="New update available — click to view changes and install"
+                >
+                  <ArrowUpCircle className="w-3.5 h-3.5" />
+                  <span className="text-[11px] font-bold">v{availableUpdate.latestVersion}</span>
+                </button>
+              )}
               <button
                 onClick={() => setActiveTab('settings')}
                 className="flex items-center gap-1.5 px-3 py-1 rounded-xl border-2 border-gameborder bg-panel text-ink hover:border-oshipink transition-colors shadow-sm"
@@ -258,7 +327,7 @@ function App() {
               >
                 <Terminal className="w-4 h-4" />
                 {hasTerminalError && (
-                  <span className="absolute -top-1 -right-1 w-2.5 h-2.5 bg-rose-500 rounded-full ring-2 ring-panel animate-pulse" />
+                  <span className="absolute -top-1 -right-1 w-2.5 h-2.5 bg-rose-500 rounded-full ring-2 ring-panel" />
                 )}
               </button>
             </div>
@@ -284,17 +353,26 @@ function App() {
                   </Suspense>
                 </div>
               )}
+              <div className={activeTab === 'cue' ? 'h-full w-full' : 'hidden'}>
+                <Suspense fallback={null}>
+                  <CueView isActive={activeTab === 'cue'} />
+                </Suspense>
+              </div>
               <div className={activeTab === 'studio' ? 'h-full w-full' : 'hidden'}>
                 <Suspense fallback={null}>
                   <AudioStudioView isActive={activeTab === 'studio'} />
                 </Suspense>
               </div>
-              <div className={activeTab === 'rename' ? 'h-full w-full' : 'hidden'}>
-                <RenameView isActive={activeTab === 'rename'} />
-              </div>
-              <div className={activeTab === 'settings' ? 'h-full w-full' : 'hidden'}>
-                <SettingsView />
-              </div>
+              {activeTab === 'rename' && (
+                <div className="h-full w-full">
+                  <RenameView isActive />
+                </div>
+              )}
+              {activeTab === 'settings' && (
+                <div className="h-full w-full">
+                  <SettingsView />
+                </div>
+              )}
             </div>
           </main>
         </div>
@@ -304,8 +382,8 @@ function App() {
       <nav className="flex lg:hidden fixed bottom-0 left-0 right-0 h-16 bg-panel border-t-2 border-subtleborder z-40 items-center justify-around safe-pb shadow-[0_-4px_16px_rgba(0,0,0,0.15)] px-2">
         <button
           onClick={() => setActiveTab('downloader')}
-          className={`flex-1 h-12 rounded-xl flex flex-col items-center justify-center gap-0.5 font-zen text-[10px] font-bold transition-all ${
-            activeTab === 'downloader' ? 'text-oshipink font-black scale-105' : 'text-muted hover:text-ink'
+          className={`flex-1 h-12 rounded-xl flex flex-col items-center justify-center gap-0.5 font-zen text-[10px] font-bold transition-colors ${
+            activeTab === 'downloader' ? 'text-oshipink font-black' : 'text-muted hover:text-ink'
           }`}
         >
           <Download className="w-4 h-4 shrink-0" />
@@ -315,8 +393,8 @@ function App() {
         {settings.enableKhinsider && (
           <button
             onClick={() => setActiveTab('khinsider')}
-            className={`flex-1 h-12 rounded-xl flex flex-col items-center justify-center gap-0.5 font-zen text-[10px] font-bold transition-all ${
-              activeTab === 'khinsider' ? 'text-oshipink font-black scale-105' : 'text-muted hover:text-ink'
+            className={`flex-1 h-12 rounded-xl flex flex-col items-center justify-center gap-0.5 font-zen text-[10px] font-bold transition-colors ${
+              activeTab === 'khinsider' ? 'text-oshipink font-black' : 'text-muted hover:text-ink'
             }`}
           >
             <Library className="w-4 h-4 shrink-0" />
@@ -327,14 +405,24 @@ function App() {
         {settings.enableAnimeThemes && (
           <button
             onClick={() => setActiveTab('animethemes')}
-            className={`flex-1 h-12 rounded-xl flex flex-col items-center justify-center gap-0.5 font-zen text-[10px] font-bold transition-all ${
-              activeTab === 'animethemes' ? 'text-oshipink font-black scale-105' : 'text-muted hover:text-ink'
+            className={`flex-1 h-12 rounded-xl flex flex-col items-center justify-center gap-0.5 font-zen text-[10px] font-bold transition-colors ${
+              activeTab === 'animethemes' ? 'text-oshipink font-black' : 'text-muted hover:text-ink'
             }`}
           >
             <Tv className="w-4 h-4 shrink-0" />
             <span>Themes</span>
           </button>
         )}
+
+        <button
+          onClick={() => setActiveTab('cue')}
+          className={`flex-1 h-12 rounded-xl flex flex-col items-center justify-center gap-0.5 font-zen text-[10px] font-bold transition-colors ${
+            activeTab === 'cue' ? 'text-oshipink font-black' : 'text-muted hover:text-ink'
+          }`}
+        >
+          <Disc3 className="w-4 h-4 shrink-0" />
+          <span>Cue</span>
+        </button>
 
         <button
           onClick={() => setActiveTab('studio')}
@@ -371,6 +459,130 @@ function App() {
       <div className="z-30 flex-none">
         <TerminalLogView />
       </div>
+
+      {/* App Update Available Modal */}
+      {showUpdateModal && availableUpdate && availableUpdate.hasUpdate && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+          onClick={() => {
+            if (!isInstallingUpdate) setShowUpdateModal(false);
+          }}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="app-update-modal-title"
+        >
+          <div
+            className="w-full max-w-lg rounded-2xl border-4 border-ink bg-panel p-5 text-ink shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border-2 border-ink bg-softtoska text-toska">
+                  <ArrowUpCircle className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 id="app-update-modal-title" className="text-sm font-zen font-black uppercase tracking-wider">
+                    Update Available: v{availableUpdate.latestVersion}
+                  </h3>
+                  <p className="text-[11px] font-mono text-muted">
+                    Current version: v{availableUpdate.currentVersion}
+                  </p>
+                </div>
+              </div>
+              {!isInstallingUpdate && (
+                <button
+                  type="button"
+                  onClick={() => setShowUpdateModal(false)}
+                  className="p-1 rounded-lg text-muted hover:text-ink hover:bg-softpink/40 transition-colors"
+                  aria-label="Close update dialog"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+
+            <div className="mt-4">
+              <div className="text-[11px] font-mono font-black uppercase tracking-wider text-muted mb-1.5">
+                What&apos;s New / Changes
+              </div>
+              <div className="max-h-48 overflow-y-auto rounded-xl border-2 border-subtleborder bg-appbg/60 p-3 text-xs font-mono text-ink whitespace-pre-wrap leading-relaxed">
+                {availableUpdate.notes?.trim() || 'Bug fixes, speed improvements, and stability updates.'}
+              </div>
+            </div>
+
+            {isInstallingUpdate && (
+              <div className="mt-3">
+                <div className="flex items-center justify-between text-[11px] font-mono text-muted mb-1">
+                  <span>Downloading &amp; installing update...</span>
+                  <span>{updateProgressPct !== null ? `${updateProgressPct}%` : '...'}</span>
+                </div>
+                <div className="h-2 w-full rounded-full bg-subtleborder overflow-hidden">
+                  <div
+                    className="h-full bg-toska transition-all duration-150"
+                    style={{ width: `${updateProgressPct ?? 15}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {updateInstallError && (
+              <p className="mt-3 text-[11px] font-mono text-red-500">{updateInstallError}</p>
+            )}
+
+            <div className="mt-5 flex gap-2.5">
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={isInstallingUpdate}
+                onClick={() => setShowUpdateModal(false)}
+                className="flex-1"
+              >
+                Later
+              </Button>
+              {availableUpdate.canInAppInstall && availableUpdate.updaterHandle ? (
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  disabled={isInstallingUpdate}
+                  onClick={async () => {
+                    if (!availableUpdate.updaterHandle) return;
+                    setIsInstallingUpdate(true);
+                    setUpdateInstallError('');
+                    setUpdateProgressPct(0);
+                    try {
+                      await installAppUpdate(availableUpdate.updaterHandle, (downloaded, total) => {
+                        if (total && total > 0) {
+                          setUpdateProgressPct(Math.min(100, Math.round((downloaded / total) * 100)));
+                        }
+                      });
+                    } catch (err) {
+                      setUpdateInstallError(String(err));
+                      setIsInstallingUpdate(false);
+                    }
+                  }}
+                  className="flex-1"
+                >
+                  {isInstallingUpdate ? 'Installing...' : 'Install & Restart'}
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  onClick={() => {
+                    void open(availableUpdate.releaseUrl);
+                  }}
+                  className="flex-1"
+                >
+                  Download Update
+                </Button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

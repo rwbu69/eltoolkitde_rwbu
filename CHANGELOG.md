@@ -1,5 +1,21 @@
 # Changelog
 
+## ElToolkitDeRWBU v0.1.5 — DJ Cue Studio, Auto-Updater & Speed Overhaul
+
+Date: 2026-12-31
+
+### DJ Cue Studio (`Cue`) & Cross-DJ Library Bridge
+- Added the **Cue** menu with compact 4×2 Hot Cue pads, quantized cue snapping, a static centered playhead with smooth 60fps scrolling waveform, and beatgrid anchor/BPM adjustment.
+- Embeds `TBPM`, `TKEY`, `Serato Autotags`, `Serato BeatGrid`, `Serato Markers2`, and `Serato Markers_` into ID3v2.3 MP3 tags cleanly (with stale-tag deduplication so VirtualDJ and Serato always read updated BPM, key, and cue points), plus incremental Rekordbox XML (`eltoolkit-rekordbox.xml`) and Traktor NML (`eltoolkit-traktor.nml`) export/auto-sync.
+
+### GitHub Auto-Updater & Splashscreen Polish
+- Enabled Ed25519-signed GitHub Release detection on startup with an in-app **What's New / Changes** modal and one-click **Install & Restart** (plus Settings sync).
+- Made the splashscreen flush and squared with `"shadow": false` to eliminate the outer Windows 11 DWM border/shadow.
+
+### Downloader, Studio & Cue Performance
+- Added `-N 4` concurrent fragment downloads with playlist-aware sleep pacing, `--throttled-rate 100K`, `-hwaccel auto` GPU decoding, FFmpeg `stderr` duration parsing (removing redundant `ffprobe` spawns), and a centered confirmation modal for playlist/multi-link batches.
+- Switched **Audio Studio** and **Converter & Trim** waveform previews to zero-copy `convertFileSrc` streaming, parallelized batch BPM detection across CPU cores, added single-pass Symphonia decoding + an ID3v2 fast-path in **Cue**, enabled `[profile.release] opt-level = 3`, and removed artificial throttling from KHInsider and Anime Song Database downloads.
+
 ## ElToolkitDeRWBU v0.1.4 — The November Update
 
 Date: 2026-11-28
