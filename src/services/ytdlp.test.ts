@@ -230,6 +230,38 @@ describe('YtDlpService', () => {
     const args = calls[0][1];
     expect(args).not.toContain('youtube:player_client=android,web');
     expect(args).toContain('--flat-playlist');
+    expect(args).toContain('--no-check-formats');
+  });
+
+  it('aborts fetchVideoInfo cleanly and kills spawned child when AbortSignal aborts', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      YtDlpService.fetchVideoInfo('https://example.com/video', undefined, undefined, controller.signal),
+    ).rejects.toThrow('Link inspection cancelled');
+    expect(sidecar).not.toHaveBeenCalled();
+
+    const killMock = vi.fn().mockResolvedValue(undefined);
+    sidecar.mockImplementationOnce(() => ({
+      execute,
+      stdout: { on: vi.fn() },
+      stderr: { on: vi.fn() },
+      on: vi.fn(),
+      spawn: vi.fn().mockResolvedValue({ kill: killMock }),
+    }));
+
+    const activeController = new AbortController();
+    const pending = YtDlpService.fetchVideoInfo(
+      'https://example.com/video',
+      undefined,
+      undefined,
+      activeController.signal,
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    activeController.abort();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(killMock).toHaveBeenCalled();
+    void pending.catch(() => {});
   });
 
   it('correctly maps playlist items when in flat-playlist mode', async () => {

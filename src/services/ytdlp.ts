@@ -168,13 +168,23 @@ export class YtDlpService {
     return candidates;
   }
 
-  static async fetchVideoInfo(url: string, cookiesFilePath?: string, browserForCookies?: string): Promise<VideoInfo> {
+  static async fetchVideoInfo(
+    url: string,
+    cookiesFilePath?: string,
+    browserForCookies?: string,
+    signal?: AbortSignal,
+  ): Promise<VideoInfo> {
+    if (signal?.aborted) {
+      throw new Error('Link inspection cancelled');
+    }
+
     const ffmpegLocation = await this.getFfmpegLocation();
     const jsRuntime = await this.getJsRuntimeArg(ffmpegLocation);
     const fetchArgs = [
       '--encoding', 'utf-8',
       '-J',
       '--flat-playlist',
+      '--no-check-formats',
     ];
 
     if (jsRuntime) {
@@ -209,13 +219,61 @@ export class YtDlpService {
     fetchArgs.push(url);
 
     const command = Command.sidecar('yt-dlp', fetchArgs);
-    const output = await command.execute();
+    let outputCode: number | null = null;
+    let stdout = '';
+    let stderr = '';
 
-    if (output.code !== 0) {
-      throw new Error(`Failed to fetch info: ${output.stderr}`);
+    if (signal && typeof command.spawn === 'function' && command.stdout) {
+      let childRef: any = null;
+      const onAbort = () => {
+        if (childRef) {
+          childRef.kill().catch(() => {});
+        }
+      };
+      if (signal) {
+        if (signal.aborted) {
+          throw new Error('Link inspection cancelled');
+        }
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+
+      command.stdout.on('data', (chunk: string) => {
+        stdout += chunk;
+      });
+      command.stderr?.on('data', (chunk: string) => {
+        stderr += chunk;
+      });
+
+      try {
+        outputCode = await new Promise<number | null>((resolve, reject) => {
+          command.on('close', (res) => resolve(res.code));
+          command.on('error', (err) => reject(err));
+          command.spawn().then((child) => {
+            childRef = child;
+            if (signal?.aborted) {
+              child.kill().catch(() => {});
+            }
+          }).catch(reject);
+        });
+      } finally {
+        signal?.removeEventListener('abort', onAbort);
+      }
+
+      if (signal?.aborted) {
+        throw new Error('Link inspection cancelled');
+      }
+    } else {
+      const output = await command.execute();
+      outputCode = output.code;
+      stdout = output.stdout;
+      stderr = output.stderr;
     }
 
-    const data = JSON.parse(output.stdout);
+    if (outputCode !== 0) {
+      throw new Error(`Failed to fetch info: ${stderr}`);
+    }
+
+    const data = JSON.parse(stdout);
     const isPlaylist = data._type === 'playlist' || data.entries !== undefined;
     
     return {

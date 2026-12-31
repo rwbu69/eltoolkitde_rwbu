@@ -1,4 +1,5 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
+import pLimit from 'p-limit';
 import { Download, FolderOpen, Target, Gauge, FileVideo, AlertTriangle, RotateCw, XCircle, Check, Trash2, Globe, Music2, ArrowRight, type LucideIcon } from 'lucide-react';
 import { Youtube, Twitter, Twitch } from 'lucide-brands';
 import { useAppStore } from '../store/useAppStore';
@@ -66,6 +67,12 @@ export default function DownloaderView() {
   const [format, setFormat] = useState<'mp4' | 'mp3' | 'video-only'>('mp4');
   const [outputDir, setOutputDir] = useState<string>(settings.defaultOutputDir || '');
   const [isInspecting, setIsInspecting] = useState(false);
+  const [inspectStatus, setInspectStatus] = useState<{
+    completed: number;
+    total: number;
+    currentLabel: string;
+  } | null>(null);
+  const inspectAbortRef = useRef<AbortController | null>(null);
   const [confirmation, setConfirmation] = useState<{ urls: string[]; infos: VideoInfo[]; totalItems: number } | null>(null);
   const [notice, setNotice] = useState<string>('');
   const [queueFilter, setQueueFilter] = useState<'all' | 'active' | 'failed' | 'completed'>('all');
@@ -127,23 +134,60 @@ export default function DownloaderView() {
       showToast('Enter at least one valid-looking URL.', 'warning');
       return;
     }
+    const abortController = new AbortController();
+    inspectAbortRef.current = abortController;
     setIsInspecting(true);
+    setInspectStatus({
+      completed: 0,
+      total: urls.length,
+      currentLabel: 'Starting metadata check...',
+    });
     setNotice(enteredUrls.length !== urls.length
       ? `${enteredUrls.length - urls.length} duplicate URL(s) removed before inspection.`
       : '');
     try {
-      const infos: VideoInfo[] = [];
-      for (let i = 0; i < urls.length; i++) {
-        const info = await YtDlpService.fetchVideoInfo(
-          urls[i],
-          settings.cookiesFilePath,
-          settings.browserForCookies
-        );
-        infos.push(info);
-        if (urls.length > 1 && i < urls.length - 1) {
-          await new Promise(resolve => setTimeout(resolve, 800));
+      const limit = pLimit(3);
+      let completed = 0;
+      const getHostLabel = (rawUrl: string) => {
+        try {
+          return new URL(rawUrl).hostname.replace(/^www\./, '');
+        } catch {
+          return 'media link';
         }
-      }
+      };
+
+      const infos = await Promise.all(
+        urls.map((rawUrl) =>
+          limit(async () => {
+            if (abortController.signal.aborted) {
+              throw new Error('Link inspection cancelled');
+            }
+            const host = getHostLabel(rawUrl);
+            setInspectStatus({
+              completed,
+              total: urls.length,
+              currentLabel: `Resolving metadata from ${host}...`,
+            });
+            const info = await YtDlpService.fetchVideoInfo(
+              rawUrl,
+              settings.cookiesFilePath,
+              settings.browserForCookies,
+              abortController.signal,
+            );
+            completed += 1;
+            setInspectStatus({
+              completed,
+              total: urls.length,
+              currentLabel: completed < urls.length
+                ? `Checked ${completed}/${urls.length} link(s)...`
+                : 'Preparing queue...',
+            });
+            return info;
+          })
+        )
+      );
+      if (abortController.signal.aborted) return;
+
       const totalItems = infos.reduce((total, info) => total + (info.isPlaylist ? info.entries?.length ?? 0 : 1), 0);
       if (totalItems > MAX_PLAYLIST_ITEMS) {
         showToast(`This batch contains ${totalItems} items.`, 'warning', `The maximum supported playlist size is ${MAX_PLAYLIST_ITEMS}.`);
@@ -156,13 +200,19 @@ export default function DownloaderView() {
         queueInspectedUrls(urls, infos);
       }
     } catch (error) {
+      if (abortController.signal.aborted) {
+        showToast('Link check cancelled.', 'info');
+        return;
+      }
       const friendly = parseYtDlpError(error, 'The links could not be checked.');
       showToast(friendly.message, 'error', friendly.detail);
       if (friendly.isRateLimit) {
         setNotice(friendly.detail || friendly.message);
       }
     } finally {
+      inspectAbortRef.current = null;
       setIsInspecting(false);
+      setInspectStatus(null);
     }
   };
 
@@ -264,7 +314,36 @@ export default function DownloaderView() {
               </PanelScrollArea>
 
               {/* Action Buttons */}
-              <div className="pt-3 mt-3 border-t-2 border-subtleborder shrink-0">
+              <div className="pt-3 mt-3 border-t-2 border-subtleborder shrink-0 space-y-2.5">
+                {isInspecting && inspectStatus && (
+                  <div className="rounded-xl border-2 border-toska/50 bg-softtoska/40 px-3 py-2.5 text-ink">
+                    <div className="flex items-center justify-between gap-2 text-[11px] font-mono">
+                      <span className="truncate font-bold">{inspectStatus.currentLabel}</span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="text-muted">
+                          {inspectStatus.completed}/{inspectStatus.total}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => inspectAbortRef.current?.abort()}
+                          className="rounded-md border border-red-400/60 bg-panel px-2 py-0.5 text-[10px] font-black uppercase text-red-400 hover:bg-red-500/10 transition-colors"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                    <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-subtleborder">
+                      <div
+                        className={`h-full bg-toska transition-all duration-200 ${inspectStatus.total === 1 || inspectStatus.completed === 0 ? 'animate-pulse' : ''}`}
+                        style={{
+                          width: inspectStatus.total > 1 && inspectStatus.completed > 0
+                            ? `${Math.round((inspectStatus.completed / inspectStatus.total) * 100)}%`
+                            : '100%',
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
                 <Button
                   variant="primary"
                   size="lg"
@@ -273,7 +352,9 @@ export default function DownloaderView() {
                   disabled={!urlsInput.trim() || !outputDir || isInspecting}
                   icon={Download}
                 >
-                  {isInspecting ? 'Inspecting links...' : `Check links${urlsCount ? ` (${urlsCount})` : ''}`}
+                  {isInspecting
+                    ? `Checking links (${inspectStatus?.completed ?? 0}/${inspectStatus?.total ?? urlsCount})...`
+                    : `Check links${urlsCount ? ` (${urlsCount})` : ''}`}
                 </Button>
                 {notice && (
                   <InlineNotice message={notice} tone="error" />
